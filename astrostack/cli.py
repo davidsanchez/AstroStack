@@ -92,6 +92,10 @@ def main(argv=None) -> None:
                    help="RAW lus/dématricés en parallèle (lights et masters ; défaut 2)")
     p.add_argument("--stretched-tif", action="store_true",
                    help="écrit aussi un TIFF 16 bits étiré (gamma 1/2.2) à côté du TIFF linéaire")
+    p.add_argument("--no-fg-clip", action="store_true",
+                   help="désactive le rejet sigma de l'avant-plan (défaut : actif en mode sigma)")
+    p.add_argument("--fg-denoise", type=float, default=0.0,
+                   help="débruitage léger de l'avant-plan, 0..1 (défaut 0 = off ; 0.4 conseillé)")
     p.add_argument("--demosaic", choices=["auto", "ahd", "ppg", "linear"], default="auto",
                    help="algorithme de dématriçage RAW (auto = AHD en Précis, PPG en Rapide)")
     p.add_argument(
@@ -212,6 +216,8 @@ def main(argv=None) -> None:
         load_threads=args.load_threads,
         demosaic=args.demosaic,
         stretched_tif=args.stretched_tif,
+        fg_clip=not args.no_fg_clip,
+        fg_denoise=args.fg_denoise,
     )
     print("Terminé :", args.out)
 

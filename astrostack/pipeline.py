@@ -93,6 +93,8 @@ def run_pipeline(
     load_threads: int = 2,
     demosaic: str = "auto",
     stretched_tif: bool = False,
+    fg_clip: bool = True,
+    fg_denoise: float = 0.0,
 ) -> np.ndarray:
     """Exécute tout le pipeline. Retourne l'image résultat float32 HxWx3 (0..65535).
 
@@ -342,7 +344,7 @@ def run_pipeline(
     # --- empilement ---
     try:
         result = stack_frames(get_frame, transforms, fg_stack, mode=mode, kappa=kappa, progress_cb=cb,
-                              fast=bool(fast))
+                              fast=bool(fast), fg_clip=fg_clip)
     finally:
         loader.shutdown(wait=False, cancel_futures=True)
     cb(4, n, n, f"Temps de calibration (cumulés sur les images) — {chrono.summary()}")
@@ -398,6 +400,12 @@ def run_pipeline(
             fit_exclude=(None if lp_fit_exclude is None else cv2.resize(np.asarray(lp_fit_exclude), (wh[1], wh[0]), interpolation=cv2.INTER_NEAREST) > 127),
         )
         cb(3, 1, 1, "Correction de la pollution lumineuse terminée.")
+
+    if fg_denoise > 0 and fg_w.any():
+        from .fgdenoise import denoise_foreground
+
+        result = denoise_foreground(result, fg_w, strength=fg_denoise)
+        cb(3, 1, 1, f"Débruitage de l'avant-plan (force {fg_denoise:.0%}), en linéaire.")
 
     phases.mark("pollution lumineuse")
     if out_path:

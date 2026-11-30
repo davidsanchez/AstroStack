@@ -415,8 +415,8 @@ class MainWindow(QMainWindow):
         row_grow.setContentsMargins(0, 0, 0, 0)
         row_grow.addWidget(QLabel(t("Marge empilement (px)")))
         self.spin_stack_grow = QSpinBox()
-        self.spin_stack_grow.setRange(0, 10)
-        self.spin_stack_grow.setValue(5)
+        self.spin_stack_grow.setRange(0, 100)
+        self.spin_stack_grow.setValue(20)
         self.spin_stack_grow.setMaximumWidth(56)
         self.spin_stack_grow.setToolTip(
             t("Élargit l'avant-plan de N px pour le SEUL empilement : le ciel n'est pas recalé "
@@ -552,8 +552,25 @@ class MainWindow(QMainWindow):
               "Le TIFF linéaire reste celui à retoucher.")
         )
         form.addRow(self.chk_stretched)
+        self.chk_fg_clip = QCheckBox(t("Rejet avant-plan (sigma)"))
+        self.chk_fg_clip.setChecked(True)
+        self.chk_fg_clip.setToolTip(
+            t("Exclut de la moyenne les pixels aberrants de l'avant-plan (avion, satellite, pixel chaud). "
+              "Actif en mode Sigma clipping.")
+        )
+        form.addRow(self.chk_fg_clip)
+        self.spin_fg_dn = QSpinBox()
+        self.spin_fg_dn.setRange(0, 100)
+        self.spin_fg_dn.setValue(40)
+        self.spin_fg_dn.setSuffix(" %")
+        self.spin_fg_dn.setMaximumWidth(90)
+        self.spin_fg_dn.setToolTip(
+            t("Débruitage léger de l'avant-plan, en linéaire, avant l'étirement. 0 % = désactivé.")
+        )
+        form.addRow(t("Débruitage avant-plan"), self.spin_fg_dn)
         self._expert_mask += [form.labelForField(self.combo_demosaic), self.combo_demosaic,
-                              form.labelForField(self.spin_threads), self.spin_threads]
+                              form.labelForField(self.spin_threads), self.spin_threads,
+                              self.chk_fg_clip, form.labelForField(self.spin_fg_dn), self.spin_fg_dn]
         box_opt.addLayout(form)
         left.addWidget(box_opt)
 
@@ -1256,6 +1273,8 @@ class MainWindow(QMainWindow):
             load_threads=self.spin_threads.value(),
             demosaic=["auto", "ahd", "ppg", "linear"][self.combo_demosaic.currentIndex()],
             stretched_tif=self.chk_stretched.isChecked(),
+            fg_clip=self.chk_fg_clip.isChecked(),
+            fg_denoise=self.spin_fg_dn.value() / 100.0,
         )
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -1352,6 +1371,10 @@ class MainWindow(QMainWindow):
             else:
                 out = img  # case PL décochée : on sauvegarde le stack tel quel
                 self._log(t("Correction PL désactivée : sauvegarde du stack tel quel."))
+            if self.spin_fg_dn.value() > 0 and fg_w is not None:
+                from .fgdenoise import denoise_foreground
+
+                out = denoise_foreground(out, fg_w, strength=self.spin_fg_dn.value() / 100.0)
             if fg_w is None:
                 fg_w = np.zeros(out.shape[:2], np.float32)
             paths = _save_result(out_path, out, fg_w, fg_base=self._meta.get("fg_raw"))

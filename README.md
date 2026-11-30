@@ -14,7 +14,10 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
   dans `~/.astrostack/`) — **probabilité softmax du canal « sky » remontée en cubique + lissée** (bords
   nets, sans blocs) — le masque reste **éditable au pinceau** (repeinture, gomme, seuil, inverser) ;
   en CLI : `--auto-mask ml` (nécessite `pip install onnxruntime`, extra `ml`) ;
-- **sigma clipping** pour rejeter avions, satellites, lucioles ;
+- **sigma clipping** pour rejeter avions, satellites, lucioles, avec rejet optionnel des
+  pixels aberrants de l'avant-plan (`--no-fg-clip` pour le désactiver) ;
+- **débruitage léger de l'avant-plan** en espace linéaire avant l'étirement, réglable dans
+  l'interface ou avec `--fg-denoise 0.4` (désactivé par défaut) ;
 - export **TIFF 16 bits** (linéaire) + aperçu PNG + masque PNG.
 
 Langage : **Python** (choisi pour la maturité de `rawpy`/LibRaw et d'OpenCV, et PySide6 pour une vraie GUI
@@ -52,6 +55,8 @@ python -m astrostack.cli --lights-dir ./lights --darks-dir ./darks \
 ```
 
 (`--mask` : PNG 8 bits, 255 = avant-plan. Sans `--mask`, tout le ciel est aligné/empilé.)
+Le rejet sigma de l'avant-plan est actif par défaut en mode sigma ; `--no-fg-clip` le
+désactive. `--fg-denoise` accepte une force de 0 à 1 (0 = désactivé).
 
 ## Comment ça marche
 
@@ -68,7 +73,8 @@ RAW/TIFF ──► calibration (bias? dark! flat?) ──► RGB linéaire 16 bi
      remise à pleine résolution)  ──► homographie 3x3 frame→référence
                        │
                        ▼
-              warp du ciel + sigma clipping + moyenne ; avant-plan empilé tel quel
+              warp du ciel + sigma clipping + moyenne ; avant-plan fixe avec rejet sigma
+              ──► débruitage avant-plan optionnel en linéaire
                        │
                        ▼
               composition  =  ciel_recalé * (1-masque)  +  avant_plan * masque   (masque flouté)
