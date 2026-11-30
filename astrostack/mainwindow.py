@@ -552,8 +552,29 @@ class MainWindow(QMainWindow):
               "Le TIFF linéaire reste celui à retoucher.")
         )
         form.addRow(self.chk_stretched)
+        self.spin_denoise = QDoubleSpinBox()
+        self.spin_denoise.setRange(0.0, 1.0)
+        self.spin_denoise.setSingleStep(0.05)
+        self.spin_denoise.setDecimals(2)
+        self.spin_denoise.setValue(0.0)
+        self.spin_denoise.setMaximumWidth(90)
+        self.spin_denoise.setToolTip(
+            t("Débruitage uniforme du ciel et de l'avant-plan, en linéaire. 0 = désactivé.")
+        )
+        form.addRow(t("Débruitage uniforme"), self.spin_denoise)
+        self.spin_fg_chroma = QSpinBox()
+        self.spin_fg_chroma.setRange(0, 100)
+        self.spin_fg_chroma.setValue(50)
+        self.spin_fg_chroma.setSuffix(" %")
+        self.spin_fg_chroma.setMaximumWidth(90)
+        self.spin_fg_chroma.setToolTip(
+            t("Réduit le bruit de couleur de l'avant-plan, sans lisser le ciel. 0 % = désactivé.")
+        )
+        form.addRow(t("Débruitage chromatique avant-plan"), self.spin_fg_chroma)
         self._expert_mask += [form.labelForField(self.combo_demosaic), self.combo_demosaic,
-                              form.labelForField(self.spin_threads), self.spin_threads]
+                              form.labelForField(self.spin_threads), self.spin_threads,
+                              form.labelForField(self.spin_denoise), self.spin_denoise,
+                              form.labelForField(self.spin_fg_chroma), self.spin_fg_chroma]
         box_opt.addLayout(form)
         left.addWidget(box_opt)
 
@@ -1256,6 +1277,8 @@ class MainWindow(QMainWindow):
             load_threads=self.spin_threads.value(),
             demosaic=["auto", "ahd", "ppg", "linear"][self.combo_demosaic.currentIndex()],
             stretched_tif=self.chk_stretched.isChecked(),
+            post_denoise=self.spin_denoise.value(),
+            fg_chroma=self.spin_fg_chroma.value() / 100.0,
         )
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -1352,6 +1375,10 @@ class MainWindow(QMainWindow):
             else:
                 out = img  # case PL décochée : on sauvegarde le stack tel quel
                 self._log(t("Correction PL désactivée : sauvegarde du stack tel quel."))
+            if self.spin_fg_chroma.value() > 0 and fg_w is not None:
+                from .fgdenoise import denoise_chroma
+
+                out = denoise_chroma(out, fg_w, strength=self.spin_fg_chroma.value() / 100.0)
             if fg_w is None:
                 fg_w = np.zeros(out.shape[:2], np.float32)
             paths = _save_result(out_path, out, fg_w, fg_base=self._meta.get("fg_raw"))

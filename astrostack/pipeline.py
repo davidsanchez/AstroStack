@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
+from .fgdenoise import denoise_chroma, denoise_foreground
 from .imaging import stretch_u16, tonemap_u16
 from .rawio import (
     DEMOSAIC_CHOICES,
@@ -93,6 +94,8 @@ def run_pipeline(
     load_threads: int = 2,
     demosaic: str = "auto",
     stretched_tif: bool = False,
+    post_denoise: float = 0.0,  # 0..1 ; même débruitage pour ciel et avant-plan (0 = off)
+    fg_chroma: float = 0.0,
 ) -> np.ndarray:
     """Exécute tout le pipeline. Retourne l'image résultat float32 HxWx3 (0..65535).
 
@@ -345,6 +348,11 @@ def run_pipeline(
                               fast=bool(fast))
     finally:
         loader.shutdown(wait=False, cancel_futures=True)
+    if post_denoise > 0:
+        ones = np.ones(result.shape[:2], np.float32)
+        result = denoise_chroma(result, ones, strength=post_denoise)
+        result = denoise_foreground(result, ones, strength=post_denoise)
+        cb(3, 0, 1, f"Débruitage uniforme (ciel et avant-plan) — force {post_denoise:.0%}")
     cb(4, n, n, f"Temps de calibration (cumulés sur les images) — {chrono.summary()}")
     phases.mark("empilement")
     if meta_out is not None:  # données pour réappliquer la PL sans re-stacker
@@ -398,6 +406,10 @@ def run_pipeline(
             fit_exclude=(None if lp_fit_exclude is None else cv2.resize(np.asarray(lp_fit_exclude), (wh[1], wh[0]), interpolation=cv2.INTER_NEAREST) > 127),
         )
         cb(3, 1, 1, "Correction de la pollution lumineuse terminée.")
+
+    if fg_chroma > 0 and fg_w.any():
+        result = denoise_chroma(result, fg_w, strength=fg_chroma)
+        cb(3, 1, 1, f"Débruitage chromatique de l'avant-plan (force {fg_chroma:.0%}).")
 
     phases.mark("pollution lumineuse")
     if out_path:
