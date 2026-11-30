@@ -16,9 +16,10 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
   en CLI : `--auto-mask ml` (nécessite `pip install onnxruntime`, extra `ml`) ;
 - **sigma clipping** pour rejeter avions, satellites, lucioles ;
 - **débruitage uniforme optionnel** du ciel et de l'avant-plan après empilement, réglable
-  dans l'interface ou avec `--post-denoise 0.2` (0 = désactivé) ;
-- **débruitage chromatique ciblé sur l'avant-plan**, réglable avec `--fg-chroma 0.5`
-  (désactivé par défaut en CLI) ;
+  dans « Stacking Options » ou avec `--post-denoise 0.2` (0 = désactivé) ;
+- **débruitage chromatique ciblé sur l'avant-plan**, réglable dans « Stacking Options »
+  (50 % par défaut) ou avec `--fg-chroma 0.5` (désactivé par défaut en CLI ; nécessite un masque
+  d'avant-plan) ;
 - export **TIFF 16 bits** (linéaire) + aperçu PNG + masque PNG.
 
 Langage : **Python** (choisi pour la maturité de `rawpy`/LibRaw et d'OpenCV, et PySide6 pour une vraie GUI
@@ -56,9 +57,9 @@ python -m astrostack.cli --lights-dir ./lights --darks-dir ./darks \
 ```
 
 (`--mask` : PNG 8 bits, 255 = avant-plan. Sans `--mask`, tout le ciel est aligné/empilé.)
-`--post-denoise` applique un débruitage chromatique puis de luminance sur toute l'image,
-avec une force de 0 à 1 (désactivé par défaut).
-`--fg-chroma` réduit séparément le bruit chromatique de l'avant-plan sans lisser le ciel.
+`--post-denoise` applique les débruitages chromatique puis de luminance à toute l'image
+(0 à 1, désactivé par défaut). `--fg-chroma` réduit le bruit chromatique du seul avant-plan
+sans lisser le ciel (0 à 1, désactivé par défaut ; fournir `--mask` ou générer un masque).
 
 ## Comment ça marche
 
