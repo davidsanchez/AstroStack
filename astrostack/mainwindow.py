@@ -568,9 +568,20 @@ class MainWindow(QMainWindow):
             t("Débruitage léger de l'avant-plan, en linéaire, avant l'étirement. 0 % = désactivé.")
         )
         form.addRow(t("Débruitage avant-plan"), self.spin_fg_dn)
+        self.spin_fg_chroma = QSpinBox()
+        self.spin_fg_chroma.setRange(0, 100)
+        self.spin_fg_chroma.setValue(50)
+        self.spin_fg_chroma.setSuffix(" %")
+        self.spin_fg_chroma.setMaximumWidth(90)
+        self.spin_fg_chroma.setToolTip(
+            t("Réduit le bruit de couleur de l'avant-plan en lissant les différences de couleur, "
+              "sans toucher à la luminance. 0 % = désactivé.")
+        )
+        form.addRow(t("Bruit chromatique"), self.spin_fg_chroma)
         self._expert_mask += [form.labelForField(self.combo_demosaic), self.combo_demosaic,
                               form.labelForField(self.spin_threads), self.spin_threads,
-                              self.chk_fg_clip, form.labelForField(self.spin_fg_dn), self.spin_fg_dn]
+                              self.chk_fg_clip, form.labelForField(self.spin_fg_dn), self.spin_fg_dn,
+                              form.labelForField(self.spin_fg_chroma), self.spin_fg_chroma]
         box_opt.addLayout(form)
         left.addWidget(box_opt)
 
@@ -1275,6 +1286,7 @@ class MainWindow(QMainWindow):
             stretched_tif=self.chk_stretched.isChecked(),
             fg_clip=self.chk_fg_clip.isChecked(),
             fg_denoise=self.spin_fg_dn.value() / 100.0,
+            fg_chroma=self.spin_fg_chroma.value() / 100.0,
         )
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -1375,6 +1387,10 @@ class MainWindow(QMainWindow):
                 from .fgdenoise import denoise_foreground
 
                 out = denoise_foreground(out, fg_w, strength=self.spin_fg_dn.value() / 100.0)
+            if self.spin_fg_chroma.value() > 0 and fg_w is not None:
+                from .fgdenoise import denoise_chroma
+
+                out = denoise_chroma(out, fg_w, strength=self.spin_fg_chroma.value() / 100.0)
             if fg_w is None:
                 fg_w = np.zeros(out.shape[:2], np.float32)
             paths = _save_result(out_path, out, fg_w, fg_base=self._meta.get("fg_raw"))

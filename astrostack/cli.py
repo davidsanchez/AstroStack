@@ -96,6 +96,8 @@ def main(argv=None) -> None:
                    help="désactive le rejet sigma de l'avant-plan (défaut : actif en mode sigma)")
     p.add_argument("--fg-denoise", type=float, default=0.0,
                    help="débruitage léger de l'avant-plan, 0..1 (défaut 0 = off ; 0.4 conseillé)")
+    p.add_argument("--fg-chroma", type=float, default=0.0,
+                   help="débruitage chromatique de l'avant-plan, 0..1 (défaut 0 = off ; 0.5 conseillé)")
     p.add_argument("--demosaic", choices=["auto", "ahd", "ppg", "linear"], default="auto",
                    help="algorithme de dématriçage RAW (auto = AHD en Précis, PPG en Rapide)")
     p.add_argument(
@@ -218,6 +220,7 @@ def main(argv=None) -> None:
         stretched_tif=args.stretched_tif,
         fg_clip=not args.no_fg_clip,
         fg_denoise=args.fg_denoise,
+        fg_chroma=args.fg_chroma,
     )
     print("Terminé :", args.out)
 

@@ -95,6 +95,7 @@ def run_pipeline(
     stretched_tif: bool = False,
     fg_clip: bool = True,
     fg_denoise: float = 0.0,
+    fg_chroma: float = 0.0,
 ) -> np.ndarray:
     """Exécute tout le pipeline. Retourne l'image résultat float32 HxWx3 (0..65535).
 
@@ -406,6 +407,12 @@ def run_pipeline(
 
         result = denoise_foreground(result, fg_w, strength=fg_denoise)
         cb(3, 1, 1, f"Débruitage de l'avant-plan (force {fg_denoise:.0%}), en linéaire.")
+
+    if fg_chroma > 0 and fg_w.any():
+        from .fgdenoise import denoise_chroma
+
+        result = denoise_chroma(result, fg_w, strength=fg_chroma)
+        cb(3, 1, 1, f"Débruitage chromatique de l'avant-plan (force {fg_chroma:.0%}).")
 
     phases.mark("pollution lumineuse")
     if out_path:

@@ -18,6 +18,8 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
   pixels aberrants de l'avant-plan (`--no-fg-clip` pour le désactiver) ;
 - **débruitage léger de l'avant-plan** en espace linéaire avant l'étirement, réglable dans
   l'interface ou avec `--fg-denoise 0.4` (désactivé par défaut) ;
+- **débruitage chromatique de l'avant-plan**, qui lisse les différences de couleur sans
+  toucher à la luminance, réglable avec `--fg-chroma 0.5` (désactivé par défaut) ;
 - export **TIFF 16 bits** (linéaire) + aperçu PNG + masque PNG.
 
 Langage : **Python** (choisi pour la maturité de `rawpy`/LibRaw et d'OpenCV, et PySide6 pour une vraie GUI
@@ -57,6 +59,7 @@ python -m astrostack.cli --lights-dir ./lights --darks-dir ./darks \
 (`--mask` : PNG 8 bits, 255 = avant-plan. Sans `--mask`, tout le ciel est aligné/empilé.)
 Le rejet sigma de l'avant-plan est actif par défaut en mode sigma ; `--no-fg-clip` le
 désactive. `--fg-denoise` accepte une force de 0 à 1 (0 = désactivé).
+`--fg-chroma` accepte également une force de 0 à 1 (0 = désactivé).
 
 ## Comment ça marche
 
