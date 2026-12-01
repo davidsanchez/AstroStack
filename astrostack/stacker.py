@@ -1,19 +1,12 @@
-"""Empilement des images recalées, avec séparation ciel / avant-plan.
+"""Empilement des images recalées, avec traitement IDENTIQUE pour le ciel et l'avant-plan.
 
-- La zone de ciel (1 - masque) est empilée à partir des images RECALÉES sur la référence
-  (les étoiles s'alignent, le bruit diminue en racine de N).
-- L'avant-plan (masque peint par l'utilisateur) est empilé SANS recalage : il reste fixe
-  et net, comme dans Starry Landscape Stacker.
-- Le raccord est adouci par un masque "feathered" (flou gaussien sur le bord du masque).
+- Ciel : pixels recalés sur la référence (warp), pondérés par leur validité (bords).
+- Avant-plan : pixels bruts non recalés (il reste fixe), poids 1.
+- Le même chemin de calcul s'applique aux deux : moyenne, puis rejet sigma (passe 2)
+  ou rejet robuste (MAD) sur TOUS les pixels. Le masque ne sert qu'à choisir
+  si une pose est recalée ou non.
 
-v0.6.0 : chaque frame recalée est pondérée par son MASQUE DE VALIDITÉ (les pixels qui
-tombent hors de l'image source après warp ne comptent pas) — sinon les zéros de bordure
-étaient moyennés comme de vrais pixels noirs et produisaient une bande sombre sur les bords
-de l'image empilée. Là où aucune frame ne couvre (cnt = 0), on retombe sur la référence.
-
-Deux passes : passe 1 = moyenne/écart-type par pixel dans le ciel (poids de validité) ;
-passe 2 = sigma clipping (rejet des pixels déviants : satellites, avions, lucioles...)
-puis moyenne.
+Le débruitage post-empilement est fait dans pipeline.py, sur l'image entière.
 """
 from __future__ import annotations
 
@@ -36,8 +29,7 @@ _ROW_ARRAYS = 12  # tableaux (bande, w, 3) float32 simultanés en mode sigma
 
 
 def _band_plan(h: int, w: int, n: int, mode: str, budget: int, reuse: bool = False) -> tuple[int, int]:
-    """Hauteur de bande et nombre de bandes pour rester sous `budget` octets.
-    reuse : les images recalées de toutes les poses sont gardées en mémoire (sigma rapide)."""
+    """Hauteur de bande et nombre de bandes pour rester sous `budget` octets."""
     if mode == "robust":
         factor = max(_ROW_ARRAYS, n + 8)
     elif reuse:
@@ -46,8 +38,8 @@ def _band_plan(h: int, w: int, n: int, mode: str, budget: int, reuse: bool = Fal
         factor = _ROW_ARRAYS
     per_row = max(1, w * 3 * 4 * factor)
     bh = max(1, min(h, budget // per_row))
-    nb = -(-h // bh)          # plafond
-    bh = -(-h // nb)          # bandes équilibrées
+    nb = -(-h // bh)
+    bh = -(-h // nb)
     return bh, nb
 
 
@@ -64,12 +56,10 @@ def stack_frames(
     """Empile les images, par bandes de lignes pour borner la mémoire.
 
     get_frame(i) -> image float32 HxWx3 calibrée (i dans [0, n[).
-    transforms[i] -> matrice 2x3/3x3 forward frame->référence, tuple ("remap", mx, my),
-                     ou None (référence elle-même).
+    transforms[i] -> matrice 2x3/3x3, tuple ("remap", mx, my), ou None (référence).
     fg_w : float32 HxW, 1.0 = avant-plan (fixe), 0.0 = ciel (recalé).
-    band_bytes : budget mémoire par bande (défaut STACK_BAND_BYTES).
-    fast : mode « Rapide » — sigma : on garde les images recalées de la passe 1 au lieu de
-           les recalculer en passe 2 (même résultat, plus de mémoire) ; arithmétique allégée.
+    fast : mode « Rapide » — sigma : les poses recalées de la passe 1 sont gardées en
+           mémoire au lieu d'être recalculées en passe 2 (même résultat).
     Retourne l'image float32 HxWx3 (0..65535).
     """
     h, w = fg_w.shape
@@ -89,131 +79,104 @@ def stack_frames(
     return out
 
 
+def _frame_samples(get_frame, transforms, i, size, r0, r1, fg3):
+    """Échantillon de la pose i pour les lignes [r0, r1).
+
+    Ciel : pixel recalé (warp), pondéré par sa validité.
+    Avant-plan : pixel brut non recalé, poids 1.
+    Au bord du masque, les deux se mélangent, normalisés par le poids total.
+    Retourne (échantillon HxWx3, poids HxWx1, bande brute HxWx3).
+    """
+    w, h = size
+    img = np.asarray(get_frame(i), dtype=np.float32)
+    if img.shape[:2] != (h, w):
+        raise ValueError(f"Image {i} : taille {img.shape[:2]} différente de la référence {(h, w)}.")
+    wimg, val = warp_to_ref_valid_band(img, transforms[i], size, r0, r1)
+    img_b = img[r0:r1]
+    sky3 = 1.0 - fg3
+    wsky = sky3 * val[..., None]
+    den = wsky + fg3
+    samp = (wimg * wsky + img_b * fg3) / np.maximum(den, 1e-6)
+    return samp.astype(np.float32), den.astype(np.float32), img_b
+
+
 def _stack_rows(get_frame, transforms, fg_b, size, r0, r1, mode, kappa, cb, fast=False):
-    """Empile les lignes [r0, r1) de la référence."""
+    """Empile les lignes [r0, r1) : même moyenne et même rejet pour ciel et avant-plan."""
     w, h = size
     bh = r1 - r0
     n = len(transforms)
-    sky3 = (1.0 - fg_b)[..., None]
     fg3 = fg_b[..., None]
-    reuse = fast and mode == "sigma"  # garder les poses recalées pour la passe 2
-    if reuse:
-        wbuf = np.empty((n, bh, w, 3), np.float32)
-        vbuf = np.empty((n, bh, w), np.float32)
-
     if mode == "robust":
-        return _stack_robust_rows(get_frame, transforms, fg_b, size, r0, r1, kappa, cb)
+        return _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb)
 
-    # --- passe 1 : statistiques dans le ciel (avec poids de validité) + avant-plan ---
+    reuse = fast and mode == "sigma"
+    if reuse:
+        sbuf = np.empty((n, bh, w, 3), np.float32)
+        dbuf = np.empty((n, bh, w, 1), np.float32)
+
     acc = np.zeros((bh, w, 3), np.float32)
     acc2 = np.zeros((bh, w, 3), np.float32)
     cnt = np.zeros((bh, w, 1), np.float32)
-    fg_acc = np.zeros((bh, w, 3), np.float32)
-    fg_cnt = np.zeros((bh, w, 1), np.float32)
     ref_img = None
-
     for i in range(n):
-        img = np.asarray(get_frame(i), dtype=np.float32)  # pas de copie si déjà float32
-        if img.shape[:2] != (h, w):
-            raise ValueError(
-                f"Image {i} : taille {img.shape[:2]} différente de la référence {(h, w)} "
-                "(le redimensionnement automatique a échoué)."
-            )
-        wimg, val = warp_to_ref_valid_band(img, transforms[i], size, r0, r1)
+        s, d, img_b = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3)
         if reuse:
-            wbuf[i] = wimg
-            vbuf[i] = val
-        v3 = val[..., None]
+            sbuf[i] = s
+            dbuf[i] = d
         if i == 0:
-            ref_img = img[r0:r1].copy()  # la référence couvre tout le canevas, jamais warpée
-        if fast:  # poids ciel × validité calculé une seule fois
-            wt = sky3 * v3
-            acc += wimg * wt
-            acc2 += wimg * wimg * wt
-            cnt += wt
-        else:
-            acc += wimg * sky3 * v3
-            acc2 += (wimg * wimg) * sky3 * v3
-            cnt += sky3 * v3
-        fg_acc += img[r0:r1] * fg3
-        fg_cnt += fg3
-        cb(2, i, f"Statistiques ciel {i + 1}/{n}")
+            ref_img = img_b.copy()  # la référence couvre tout le canevas
+        acc += s * d
+        acc2 += s * s * d
+        cnt += d
+        cb(2, i, f"Statistiques {i + 1}/{n}")
 
-    safe = cnt > 0  # (bh, w, 1)
+    safe = cnt > 0
     cnt_safe = np.maximum(cnt, 1e-6)
     mean = np.where(safe, acc / cnt_safe, 0.0).astype(np.float32)
     var = np.where(safe, np.maximum(acc2 / cnt_safe - mean ** 2, 0.0), 0.0).astype(np.float32)
     std = np.sqrt(var)
     del acc2
+    fallback = np.where(safe, mean, ref_img if ref_img is not None else 0.0)
+    if mode != "sigma":
+        return fallback.astype(np.float32)
 
-    # --- passe 2 : sigma clipping dans le ciel ---
-    if mode == "sigma":
-        acc3 = np.zeros_like(acc)
-        cnt3 = np.zeros((bh, w, 1), np.float32)
-        lim = kappa * std  # seuil de rejet, calculé une fois
-        for i in range(n):
-            if reuse:
-                wimg, val = wbuf[i], vbuf[i]
-            else:
-                img = np.asarray(get_frame(i), dtype=np.float32)
-                if img.shape[:2] != (h, w):
-                    raise ValueError(f"Image {i} : taille {img.shape[:2]} != référence {(h, w)}")
-                wimg, val = warp_to_ref_valid_band(img, transforms[i], size, r0, r1)
-            valid = (np.abs(wimg - mean) <= lim).all(axis=2, keepdims=True) & safe & (val[..., None] > 0.5)
-            if fast:
-                vs = valid * sky3
-                acc3 += wimg * vs
-                cnt3 += vs
-            else:
-                acc3 += wimg * valid * sky3
-                cnt3 += valid * sky3
-            cb(3, i, f"Sigma clipping {i + 1}/{n}")
+    lim = kappa * std
+    acc3 = np.zeros((bh, w, 3), np.float32)
+    cnt3 = np.zeros((bh, w, 1), np.float32)
+    for i in range(n):
         if reuse:
-            del wbuf, vbuf
-        # là où le clipping a tout rejeté : moyenne de la passe 1 ; où aucune frame ne
-        # couvre : la référence (non warpée) — jamais de bande noire
-        fallback = np.where(safe, mean, ref_img if ref_img is not None else 0.0)
-        sky_img = np.where(cnt3 > 0, acc3 / np.maximum(cnt3, 1e-6), fallback)
-    else:
-        sky_img = np.where(safe, mean, ref_img if ref_img is not None else 0.0)
+            s, d = sbuf[i], dbuf[i]
+        else:
+            s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3)
+        valid = (np.abs(s - mean) <= lim).all(axis=2, keepdims=True) & safe & (d > 0.5)
+        wv = valid * d
+        acc3 += s * wv
+        cnt3 += wv
+        cb(3, i, f"Sigma clipping {i + 1}/{n}")
+    if reuse:
+        del sbuf, dbuf
+    return np.where(cnt3 > 0, acc3 / np.maximum(cnt3, 1e-6), fallback).astype(np.float32)
 
-    fg_img = np.where(fg_cnt > 0, fg_acc / np.maximum(fg_cnt, 1e-6), 0.0)
 
-    # --- composition finale : ciel recalé + avant-plan fixe, raccord fondu ---
-    return sky_img * sky3 + fg_img * fg3
-
-
-def _stack_robust_rows(get_frame, transforms, fg_b, size, r0, r1, kappa, cb):
-    """Rejet centré sur la MÉDIANE (écart absolu médian robuste, MAD) pour les lignes
-    [r0, r1), puis moyenne des valeurs conservées. Les pixels aberrants (parallaxe du sol,
-    arbre) ne faussent ni le centre ni l'écart."""
+def _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb):
+    """Rejet centré sur la médiane (MAD), appliqué à tous les pixels, ciel et avant-plan."""
     w, h = size
     bh = r1 - r0
     n = len(transforms)
-    sky2 = (1.0 - fg_b) > 0.5
     buf = np.empty((n, bh, w, 3), np.float32)
     val = np.zeros((n, bh, w), bool)
-    fg_acc = np.zeros((bh, w, 3), np.float32)
-    fg_cnt = np.zeros((bh, w, 1), np.float32)
-    fg3 = fg_b[..., None]
     for i in range(n):
-        img = np.asarray(get_frame(i), dtype=np.float32)
-        if img.shape[:2] != (h, w):
-            raise ValueError(f"Image {i} : taille {img.shape[:2]} différente de la référence {(h, w)}.")
-        wimg, v = warp_to_ref_valid_band(img, transforms[i], size, r0, r1)
-        buf[i] = wimg
-        val[i] = (v > 0.5) & sky2
-        fg_acc += img[r0:r1] * fg3  # avant-plan : moyenne des poses non warpées
-        fg_cnt += fg3
-        cb(2, i, f"Statistiques ciel {i + 1}/{n}")
-    fg_img = np.where(fg_cnt > 0, fg_acc / np.maximum(fg_cnt, 1e-6), 0.0)
+        s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3)
+        buf[i] = s
+        val[i] = d[..., 0] > 0.5
+        cb(2, i, f"Statistiques {i + 1}/{n}")
 
-    sky_img = np.zeros((bh, w, 3), np.float32)
     import warnings
 
-    for c in range(3):  # par canal pour limiter la mémoire des tableaux temporaires
+    out = np.empty((bh, w, 3), np.float32)
+    for c in range(3):
         X = np.where(val, buf[..., c], np.nan)
-        with warnings.catch_warnings():  # pixels sans aucune pose valide : traités plus bas
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             med = np.nanmedian(X, axis=0)
             mad = np.nanmedian(np.abs(X - med), axis=0) * 1.4826 + 1e-3
@@ -221,6 +184,6 @@ def _stack_robust_rows(get_frame, transforms, fg_b, size, r0, r1, kappa, cb):
         k = ok.sum(0)
         mean_ok = (buf[..., c] * ok).sum(0) / np.maximum(k, 1)
         has = np.isfinite(med)
-        sky_img[..., c] = np.where(k > 0, mean_ok, np.where(has, med, buf[0][..., c]))
-        cb(3, c, f"Rejet robuste du ciel — canal {c + 1}/3")
-    return sky_img * (1.0 - fg3) + fg_img * fg3
+        out[..., c] = np.where(k > 0, mean_ok, np.where(has, med, buf[0][..., c]))
+        cb(3, c, f"Rejet robuste — canal {c + 1}/3")
+    return out

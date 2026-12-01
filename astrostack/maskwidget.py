@@ -12,6 +12,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from .i18n import t
 from .zoomview import ZoomMixin
 
 
@@ -32,6 +33,7 @@ class MaskEditor(ZoomMixin, QWidget):
         self.erase = False
         self._pos: tuple[int, int] | None = None
         self._painting = False
+        self.setToolTip(t("Peignez l’avant-plan en rouge ; les zones non peintes sont alignées comme le ciel."))
 
     # --- contenu ---
     def set_image(self, qimg: QImage) -> None:
@@ -41,6 +43,19 @@ class MaskEditor(ZoomMixin, QWidget):
         self._margin_cache = None
         self._invalidate("red", "blue", "orange")
         self.refresh_zoom()
+
+    def clear_image(self) -> None:
+        self._qimg = None
+        self._mask = None
+        self._fit = None
+        self._margin_cache = None
+        self._invalidate("red", "blue", "orange")
+        self._zoom = None
+        self._pos_w = None
+        self._pos = None
+        self._painting = False
+        self.setFixedSize(1, 1)
+        self.update()
 
     def _content_size(self) -> tuple[int, int]:
         if self._qimg is None:

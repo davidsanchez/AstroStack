@@ -14,7 +14,7 @@ def u8_rgb_to_qimage(arr: np.ndarray) -> QImage:
 
 
 def u16_to_qimage(img: np.ndarray) -> QImage:
-    return u8_rgb_to_qimage(tonemap_u16(img))
+    return u8_rgb_to_qimage(tonemap_u16(img, gamma=1.5))
 
 
 def qimage_to_u8_rgb(qimg: QImage) -> np.ndarray:

@@ -92,6 +92,7 @@ class ResultCanvas(ZoomMixin, QWidget):
         self._init_zoom()
         self._pix: QPixmap | None = None
         self._cache: tuple[float, QPixmap] | None = None
+        self.setToolTip(t("Aperçu de l’empilement terminé."))
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setFixedSize(320, 200)
 

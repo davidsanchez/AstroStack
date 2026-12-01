@@ -240,8 +240,8 @@ import os
 import sys
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, QSettings
-from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QUrl, Qt, QSettings
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QApplication,
@@ -334,23 +334,36 @@ class MainWindow(QMainWindow):
         self.list_lights.setToolTip(t("Cliquez sur une image pour en faire la RÉFÉRENCE (image de base de l'alignement)."))
         self.list_lights.itemClicked.connect(self._on_light_clicked)
         self.list_darks = self._make_list_row(box_dark, self._darks)
+        self.list_darks.setToolTip(t("Images de calibration prises avec le capuchon, aux mêmes réglages que les lights."))
         self.list_flats = self._make_list_row(box_flat, self._flats)
+        self.list_flats.setToolTip(t("Images uniformes de calibration pour corriger le vignettage et les poussières."))
         self.list_bias = self._make_list_row(box_bias, self._biases)
+        self.list_bias.setToolTip(t("Images de calibration très courtes, capuchon fermé, pour corriger le signal de lecture."))
         for b in (box_img, box_dark, box_flat, box_bias):
             left.addWidget(b)
 
         box_out = QGroupBox(t("Dossier de sortie"))
+        box_out.setToolTip(t("Dossier de destination des images produites par l’empilement."))
         lay_out = QHBoxLayout(box_out)
         self.edit_out = QLabel(self._out_dir)
         self.edit_out.setWordWrap(True)
+        self.edit_out.setToolTip(self._out_dir)
         btn_browse = QPushButton(t("Choisir…"))
+        btn_browse.setToolTip(t("Choisir le dossier où enregistrer le TIFF final et ses aperçus."))
         btn_browse.clicked.connect(self._browse_out)
         lay_out.addWidget(self.edit_out, 1)
         lay_out.addWidget(btn_browse)
+        btn_open_out = QPushButton(t("Ouvrir"))
+        btn_open_out.setToolTip(t("Ouvrir le dossier de sortie dans le gestionnaire de fichiers."))
+        btn_open_out.clicked.connect(self._open_out_dir)
+        lay_out.addWidget(btn_open_out)
         left.addWidget(box_out)
 
 
         box_mask = QGroupBox(t("Masque d'avant-plan"))
+        box_mask.setToolTip(
+            t("Peignez les éléments fixes en avant-plan ; les zones non peintes sont traitées comme le ciel.")
+        )
         lay_mask = QVBoxLayout(box_mask)
         self.lbl_ref = QLabel(t("Référence : — (ajoutez des images)"))
         self.lbl_ref.setWordWrap(True)
@@ -366,11 +379,13 @@ class MainWindow(QMainWindow):
         self.slider_brush = QSlider(Qt.Horizontal)
         self.slider_brush.setRange(4, 300)
         self.slider_brush.setValue(40)
+        self.slider_brush.setToolTip(t("Diamètre du pinceau en pixels de l’aperçu. La molette sur l’image le modifie aussi."))
         self.slider_brush.valueChanged.connect(lambda v: setattr(self.mask_editor, "brush_size", v))
         row_brush.addWidget(self.slider_brush, 1)
         lay_mask.addLayout(row_brush)
         row_tools = QHBoxLayout()
         self.chk_erase = QCheckBox(t("Gomme"))
+        self.chk_erase.setToolTip(t("Active la gomme : les traits retirent le masque au lieu de peindre l’avant-plan."))
         self.chk_erase.toggled.connect(self._on_erase_toggled)
         row_tools.addWidget(self.chk_erase)
         row_tools.addStretch(1)
@@ -415,17 +430,24 @@ class MainWindow(QMainWindow):
         row_grow.setContentsMargins(0, 0, 0, 0)
         row_grow.addWidget(QLabel(t("Marge empilement (px)")))
         self.spin_stack_grow = QSpinBox()
-        self.spin_stack_grow.setRange(0, 10)
-        self.spin_stack_grow.setValue(5)
+        self.spin_stack_grow.setRange(0, 100)
+        self.spin_stack_grow.setValue(20)
         self.spin_stack_grow.setMaximumWidth(56)
         self.spin_stack_grow.setToolTip(
             t("Élargit l'avant-plan de N px pour le SEUL empilement : le ciel n'est pas recalé "
             "sur les bords des arbres et des objets fixes (fantômes). Ne change pas le masque "
-            "affiché ni la correction de pollution lumineuse. Défaut 5 px.")
+            "affiché ni la correction de pollution lumineuse. Défaut 20 px.")
         )
         row_grow.addWidget(self.spin_stack_grow)
         row_grow.addStretch(1)
         lay_mask.addLayout(row_grow)
+        self.chk_stretched = QCheckBox(t("Écrire aussi un TIFF étiré"))
+        self.chk_stretched.setToolTip(
+            t("Crée à côté du TIFF linéaire une version 16 bits étirée (gamma 1/1,5), moins lumineuse. "
+              "L'aperçu utilise le même gamma. Le TIFF linéaire reste celui à retoucher.")
+        )
+        self.chk_stretched.setChecked(True)
+        lay_mask.addWidget(self.chk_stretched)
         row_lum = QHBoxLayout()  # UNE seule ligne compacte (3 petits spins) pour ne pas faire grossir le panneau
         row_lum.setContentsMargins(0, 0, 0, 0)  # pas de marge -> tient dans 340 px sans barre horizontale
         row_lum.setSpacing(2)
@@ -491,8 +513,7 @@ class MainWindow(QMainWindow):
                     out += _layout_widgets(it.layout())
             return out
         # réglages avancés du masque, visibles seulement en mode expert
-        self._expert_mask = ([self.chk_lum_refine, self.btn_lum_reset]
-                             + _layout_widgets(row_grow) + _layout_widgets(row_lum))
+        self._expert_mask = ([self.chk_lum_refine, self.btn_lum_reset] + _layout_widgets(row_lum))
         left.addWidget(box_mask)
 
 
@@ -501,11 +522,19 @@ class MainWindow(QMainWindow):
         self.combo_mode = QComboBox()
         self.combo_mode.setMinimumWidth(0)
         self.combo_mode.addItems([t("Sigma clipping"), t("Moyenne simple")])
+        self.combo_mode.setToolTip(
+            t("Sigma clipping rejette les valeurs aberrantes entre les poses ; la moyenne simple "
+              "inclut toutes les poses sans rejet.")
+        )
         form.addRow(t("Empilement"), self.combo_mode)
         self.spin_kappa = QDoubleSpinBox()
         self.spin_kappa.setRange(1.0, 10.0)
         self.spin_kappa.setValue(2.5)
         self.spin_kappa.setMaximumWidth(90)
+        self.spin_kappa.setToolTip(
+            t("Seuil du rejet sigma : une valeur plus basse rejette davantage de pixels aberrants ; "
+              "augmentez-la si des détails fixes manquent. Défaut : 2,5.")
+        )
         form.addRow(t("Kappa (sigma)"), self.spin_kappa)
         self.combo_scale = QComboBox()
         self.combo_scale.setMinimumWidth(0)
@@ -546,14 +575,39 @@ class MainWindow(QMainWindow):
             t("Nombre de RAW lus en parallèle. Ne change pas le résultat, mais consomme plus de mémoire.")
         )
         form.addRow(t("Lectures parallèles"), self.spin_threads)
-        self.chk_stretched = QCheckBox(t("Écrire aussi un TIFF étiré"))
-        self.chk_stretched.setToolTip(
-            t("Crée à côté du TIFF linéaire une version 16 bits étirée (gamma 1/2,2), prête à regarder. "
-              "Le TIFF linéaire reste celui à retoucher.")
+        self.spin_denoise = QDoubleSpinBox()
+        self.spin_denoise.setRange(0.0, 1.0)
+        self.spin_denoise.setSingleStep(0.05)
+        self.spin_denoise.setDecimals(2)
+        self.spin_denoise.setValue(0.0)
+        self.spin_denoise.setMaximumWidth(90)
+        self.spin_denoise.setToolTip(
+            t("Après l'empilement, débruite uniformément la chrominance puis la luminance du ciel et de l'avant-plan. "
+              "Force de 0 à 1 ; 0 = désactivé.")
         )
-        form.addRow(self.chk_stretched)
+        form.addRow(t("Débruitage uniforme"), self.spin_denoise)
+        form.labelForField(self.spin_denoise).setToolTip(
+            t("Après l'empilement, débruite uniformément la chrominance puis la luminance du ciel et de l'avant-plan. "
+              "Force de 0 à 1 ; 0 = désactivé.")
+        )
+        self.spin_fg_chroma = QSpinBox()
+        self.spin_fg_chroma.setRange(0, 100)
+        self.spin_fg_chroma.setValue(50)
+        self.spin_fg_chroma.setSuffix(" %")
+        self.spin_fg_chroma.setMaximumWidth(90)
+        self.spin_fg_chroma.setToolTip(
+            t("Lisse le bruit de couleur de l'avant-plan sans toucher à sa luminance ni au ciel. "
+              "Nécessite un masque d'avant-plan. 0 % = désactivé ; défaut : 50 %.")
+        )
+        form.addRow(t("Débruitage chromatique"), self.spin_fg_chroma)
+        form.labelForField(self.spin_fg_chroma).setToolTip(
+            t("Lisse le bruit de couleur de l'avant-plan sans toucher à sa luminance ni au ciel. "
+              "Nécessite un masque d'avant-plan. 0 % = désactivé ; défaut : 50 %.")
+        )
         self._expert_mask += [form.labelForField(self.combo_demosaic), self.combo_demosaic,
-                              form.labelForField(self.spin_threads), self.spin_threads]
+                              form.labelForField(self.spin_threads), self.spin_threads,
+                              form.labelForField(self.spin_denoise), self.spin_denoise,
+                              form.labelForField(self.spin_fg_chroma), self.spin_fg_chroma]
         box_opt.addLayout(form)
         left.addWidget(box_opt)
 
@@ -649,6 +703,7 @@ class MainWindow(QMainWindow):
 
         row_run = QHBoxLayout()
         self.btn_run = QPushButton(t("▶ Lancer"))
+        self.btn_run.setToolTip(t("Calibrer, aligner et empiler les lights avec les réglages actuels."))
         self.btn_run.setStyleSheet("font-weight: bold; padding: 6px; background-color: #2f5d8a; border-color: #4a90d9;")
         self.btn_run.clicked.connect(self._run)
         row_run.addWidget(self.btn_run, 1)
@@ -671,10 +726,12 @@ class MainWindow(QMainWindow):
         left.addLayout(row_run)
 
         self.progress = QProgressBar()
+        self.progress.setToolTip(t("Avancement de l’étape de traitement en cours."))
         left.addWidget(self.progress)
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.setToolTip(t("Messages, diagnostics et temps de chaque étape du traitement."))
         self.log.setMaximumBlockCount(500)
         self.log.setMinimumHeight(56)   # anti-compression
         self.log.setMaximumHeight(80)
@@ -728,17 +785,24 @@ class MainWindow(QMainWindow):
         zoom_bar.addStretch(1)
         btn_zm = QPushButton("−")
         btn_zp = QPushButton("+")
+        self.btn_reset = QPushButton(t("Réinitialiser"))
         btn_zfit = QPushButton(t("Ajuster"))
         btn_z100 = QPushButton("100 %")
         for b in (btn_zm, btn_zp):
             b.setFixedWidth(34)
         btn_zm.setToolTip(t("Dézoomer (Ctrl + molette)"))
         btn_zp.setToolTip(t("Zoomer (Ctrl + molette)"))
+        self.btn_reset.setToolTip(
+            t("Retire les images, masques et aperçus, puis remet les paramètres de traitement et de pollution "
+              "lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.")
+        )
+        self.btn_reset.clicked.connect(self._reset_workspace)
         btn_zfit.setToolTip(t("Ajuster à la fenêtre et centrer"))
         btn_z100.setToolTip(t("Taille réelle (100 %)"))
         self.lbl_zoom = QLabel("")
         self.lbl_zoom.setMinimumWidth(90)
         self.lbl_zoom.setAlignment(Qt.AlignCenter)
+        self.lbl_zoom.setToolTip(t("Niveau de zoom de l’aperçu actuellement affiché."))
         btn_zm.clicked.connect(lambda: self._zoom_current(1.0 / ZOOM_STEP))
         btn_zp.clicked.connect(lambda: self._zoom_current(ZOOM_STEP))
         btn_zfit.clicked.connect(lambda: (self._zoom_view().zoom_fit(), self._update_zoom_label()))
@@ -754,6 +818,7 @@ class MainWindow(QMainWindow):
         self.btn_expert.toggled.connect(self._set_expert_mode)
         zoom_bar.addSpacing(12)
         zoom_bar.addWidget(self.btn_expert)
+        zoom_bar.addWidget(self.btn_reset)
         # bascule de langue (FR / EN) : visible en mode simple et expert ; effet au prochain lancement
         self.btn_lang = QPushButton("English" if language() == "fr" else "Français")
         self.btn_lang.setToolTip("Switch language / Changer de langue (takes effect at next start / au prochain lancement)")
@@ -780,12 +845,14 @@ class MainWindow(QMainWindow):
         self.mask_editor.installEventFilter(self)          # molette = pinceau ; Ctrl+molette = zoom
         self.mask_scroll.viewport().installEventFilter(self)
         self.tabs.addTab(self.mask_scroll, t("Référence"))
+        self.tabs.setTabToolTip(0, t("Image de référence : peignez ici les éléments fixes de l’avant-plan."))
         self.result_canvas = ResultCanvas()
         self.result_scroll = ZoomScroll()
         self.result_scroll.setWidget(self.result_canvas)
         self.result_canvas.installEventFilter(self)
         self.result_scroll.viewport().installEventFilter(self)
         self.tabs.addTab(self.result_scroll, t("Résultat"))
+        self.tabs.setTabToolTip(1, t("Aperçu de l’image empilée ; utilisez les commandes de zoom pour l’inspecter."))
         self.tabs.currentChanged.connect(lambda _i: self._update_zoom_label())
         self.mask_scroll.resized.connect(self._update_zoom_label)
         self.result_scroll.resized.connect(self._update_zoom_label)
@@ -865,6 +932,7 @@ class MainWindow(QMainWindow):
         box.addWidget(lst)
         row = QHBoxLayout()
         btn_files = QPushButton(t("Ajouter…"))   # boîte de dialogue FICHiers (ne se rouvre pas ensuite)
+        btn_files.setToolTip(t("Ajouter des fichiers à cette liste de calibration ou d’images."))
         btn_clear = QPushButton(t("Vider la liste"))  # remplace « Dossier… » (raccourci Ctrl+Maj+O conservé)
         btn_clear.setToolTip(t("Retire toutes les images de cette liste"))
         btn_files.clicked.connect(lambda: self._add_files(backing, lst))
@@ -1051,6 +1119,15 @@ class MainWindow(QMainWindow):
         if d:
             self._out_dir = d
             self.edit_out.setText(self._out_dir)
+            self.edit_out.setToolTip(self._out_dir)
+
+    def _open_out_dir(self):
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(self._out_dir)):
+            QMessageBox.warning(
+                self,
+                t("Dossier de sortie"),
+                t("Impossible d'ouvrir le dossier de sortie : {path}").format(path=self._out_dir),
+            )
 
     def _on_erase_toggled(self, v: bool) -> None:
         self.mask_editor.erase = v
@@ -1207,13 +1284,19 @@ class MainWindow(QMainWindow):
 
     # ---------- lancement ----------
     def _unique_out(self):
-        base = os.path.join(self._out_dir, "astrostack_result.tif")
+        if self._lights:
+            ref_path = self._lights[self._ref_index()]
+            stem = os.path.splitext(os.path.basename(ref_path))[0]
+        else:
+            stem = "AstroStack"
+        name = f"{stem}_Astrostack"
+        base = os.path.join(self._out_dir, f"{name}.tif")
         if not os.path.exists(base):
             return base
         i = 2
-        while os.path.exists(os.path.join(self._out_dir, f"astrostack_result_{i}.tif")):
+        while os.path.exists(os.path.join(self._out_dir, f"{name}_{i}.tif")):
             i += 1
-        return os.path.join(self._out_dir, f"astrostack_result_{i}.tif")
+        return os.path.join(self._out_dir, f"{name}_{i}.tif")
 
     def _run(self):
         if not self._lights:
@@ -1256,9 +1339,12 @@ class MainWindow(QMainWindow):
             load_threads=self.spin_threads.value(),
             demosaic=["auto", "ahd", "ppg", "linear"][self.combo_demosaic.currentIndex()],
             stretched_tif=self.chk_stretched.isChecked(),
+            post_denoise=self.spin_denoise.value(),
+            fg_chroma=self.spin_fg_chroma.value() / 100.0,
         )
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
+        self.btn_reset.setEnabled(False)
         self.progress.setValue(0)
         self._log(
             t("Empilement de {n} lights (référence : {name}, #{i}) -> {out}").format(
@@ -1281,6 +1367,7 @@ class MainWindow(QMainWindow):
     def _on_done(self, result):
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
+        self.btn_reset.setEnabled(True)
         raw = self._meta.get("stack_raw")  # stack AVANT correction PL
         self._stack_base = raw if raw is not None else result
         self.btn_lp_redo.setEnabled(self._stack_base is not None)
@@ -1352,6 +1439,10 @@ class MainWindow(QMainWindow):
             else:
                 out = img  # case PL décochée : on sauvegarde le stack tel quel
                 self._log(t("Correction PL désactivée : sauvegarde du stack tel quel."))
+            if self.spin_fg_chroma.value() > 0 and fg_w is not None:
+                from .fgdenoise import denoise_chroma
+
+                out = denoise_chroma(out, fg_w, strength=self.spin_fg_chroma.value() / 100.0)
             if fg_w is None:
                 fg_w = np.zeros(out.shape[:2], np.float32)
             paths = _save_result(out_path, out, fg_w, fg_base=self._meta.get("fg_raw"))
@@ -1374,6 +1465,7 @@ class MainWindow(QMainWindow):
     def _on_failed(self, msg):
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
+        self.btn_reset.setEnabled(True)
         self._log(t("ERREUR : ") + msg)
         QMessageBox.critical(self, t("Erreur"), msg)
 
@@ -1387,7 +1479,83 @@ class MainWindow(QMainWindow):
     def _on_cancelled(self) -> None:
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
+        self.btn_reset.setEnabled(True)
         self._log(t("Empilement annulé par l'utilisateur."))
+
+    def _reset_workspace(self) -> None:
+        """Efface les images chargées, masques et aperçus de la session courante."""
+        if self._worker is not None and self._worker.isRunning():
+            return
+        answer = QMessageBox.question(
+            self,
+            t("Réinitialiser"),
+            t("Retirer toutes les images chargées, les masques et les aperçus, et remettre les paramètres de "
+              "traitement et de pollution lumineuse par défaut ? Le dossier de sortie et les fichiers déjà "
+              "exportés seront conservés."),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        for backing, lst in (
+            (self._lights, self.list_lights),
+            (self._darks, self.list_darks),
+            (self._flats, self.list_flats),
+            (self._biases, self.list_bias),
+        ):
+            backing.clear()
+            lst.clear()
+
+        self._ref_idx = None
+        self._ref_cache = None
+        self._result_full = None
+        self._stack_base = None
+        self._meta.clear()
+        self._set_ref_label(None)
+        self.mask_editor.clear_image()
+        self.mask_editor.erase = False
+        self.mask_editor.paint_fit = False
+        self.chk_erase.setChecked(False)
+        self.chk_fit.setChecked(False)
+        self.slider_brush.setValue(40)
+        self.chk_top_sky.setChecked(True)
+        self.spin_top_boost.setValue(0.5)
+        self.chk_lum_refine.setChecked(True)
+        self.spin_stack_grow.setValue(20)
+        self.spin_lum_thr.setValue(0)
+        self.spin_edge_band.setValue(40)
+        self.spin_mask_res.setValue(2000)
+        self.combo_mode.setCurrentIndex(0)
+        self.spin_kappa.setValue(2.5)
+        self.combo_scale.setCurrentIndex(0)
+        self.chk_ecc.setChecked(True)
+        self.chk_local.setChecked(True)
+        self.combo_demosaic.setCurrentIndex(0)
+        self.spin_threads.setValue(2)
+        self.chk_stretched.setChecked(True)
+        self.spin_denoise.setValue(0.0)
+        self.spin_fg_chroma.setValue(50)
+        self.chk_lp.setChecked(False)
+        self.spin_lp.setValue(100)
+        self.spin_lp_feather.setValue(-1.0)
+        self.combo_lp_target.setCurrentIndex(0)
+        self.chk_lp_shared.setChecked(True)
+        self.btn_speed.setChecked(False)
+        self._set_speed_mode(False)
+        self.result_canvas.set_pixmap(None)
+        self.mask_editor.zoom_fit()
+        self.result_canvas.zoom_fit()
+        self.tabs.setCurrentIndex(0)
+        for scroll in (self.mask_scroll, self.result_scroll):
+            scroll.horizontalScrollBar().setValue(0)
+            scroll.verticalScrollBar().setValue(0)
+        self.btn_lp_redo.setEnabled(False)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.log.clear()
+        self._update_zoom_label()
+        self._log(t("Session et paramètres réinitialisés."))
 
 
 def main() -> None:
