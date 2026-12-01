@@ -5,6 +5,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QGroupBox, QVBoxLayout, QWidget
 
+from .i18n import t
+
 
 class CollapsibleBox(QGroupBox):
     """Section repliable : look d'avant (cadre de groupbox + case à cocher en titre),
@@ -27,6 +29,7 @@ class CollapsibleBox(QGroupBox):
         self.chk.setObjectName("cbHeader")
         self.chk.setChecked(checked)
         self.chk.setCursor(Qt.PointingHandCursor)
+        self.chk.setToolTip(t("Cliquer pour déplier ou replier cette section."))
         self.chk.toggled.connect(self._content.setVisible)
         self.chk.toggled.connect(self._on_toggled_arrow)
         self._on_toggled_arrow(checked)

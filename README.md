@@ -15,6 +15,8 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
   nets, sans blocs) — le masque reste **éditable au pinceau** (repeinture, gomme, seuil, inverser) ;
   en CLI : `--auto-mask ml` (nécessite `pip install onnxruntime`, extra `ml`) ;
 - **sigma clipping** pour rejeter avions, satellites, lucioles ;
+- **marge d'empilement** réglable : élargit l'avant-plan uniquement pour l'empilement afin de
+  limiter les fantômes autour des objets fixes (20 px par défaut dans l'interface, 5 px en CLI) ;
 - **débruitage uniforme optionnel** du ciel et de l'avant-plan après empilement, réglable
   dans « Stacking Options » ou avec `--post-denoise 0.2` (0 = désactivé) ;
 - **débruitage chromatique ciblé sur l'avant-plan**, réglable dans « Stacking Options »
@@ -45,9 +47,13 @@ pip install -r requirements.txt
 python run.py
 ```
 
-1. **Ajouter** les lights (RAW) — la 1ère sert de référence — puis les **darks** (ISO/exposition/température proches des lights).
-2. Cliquez sur **« Peindre le masque sur la référence »** : peignez l'**avant-plan** en rouge (pinceau réglable, gomme, auto-seuil, inverser, effacer).
-3. **« Lancer l'empilement »** → `astrostack_result.tif` (16 bits) + `_preview.png` + `_mask.png` dans le dossier de sortie.
+1. **Ajouter** les lights (RAW) — l'image centrale est la référence par défaut ; cliquez sur une autre image pour la choisir — puis les **darks** (ISO/exposition/température proches des lights).
+2. Cliquez sur **« Peindre le masque sur la référence »** : peignez l'**avant-plan** en rouge (pinceau réglable, gomme, masque automatique, inverser, effacer).
+3. Choisissez le dossier de sortie avec **Choisir…** ; **Ouvrir** permet de l'afficher dans le gestionnaire de fichiers.
+4. En mode simple, réglez au besoin la **marge d'empilement** (20 px par défaut). **Écrire aussi un TIFF étiré** est coché par défaut ; décochez-le si vous ne souhaitez pas cette version prête à regarder. La marge élargit l'avant-plan pour l'empilement uniquement ; elle ne change ni le masque exporté ni la correction de pollution lumineuse.
+5. **« Lancer »** crée un TIFF linéaire nommé d'après l'image de référence, suivi de `_Astrostack`, ainsi qu'un aperçu PNG et un masque PNG. Si le nom existe déjà, un numéro est ajouté pour éviter l'écrasement. Le TIFF étiré est créé par défaut dans l'interface. En CLI, il faut préciser `--stretched-tif`.
+
+Le bouton **Réinitialiser**, à côté du mode Expert, retire les images, masques et aperçus et restaure les paramètres de traitement et de pollution lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.
 
 ## Utilisation (CLI, sans GUI)
 

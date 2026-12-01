@@ -39,11 +39,11 @@ def _save_result(out_path: str, result_f32: np.ndarray, fg_w: np.ndarray, fg_bas
     tifffile.imwrite(out_path, u16, photometric="rgb")
     base, _ = os.path.splitext(out_path)
     stretched_path = None
-    if stretched:  # TIFF 16 bits étiré (gamma 1/2.2) : prêt à regarder, les données linéaires restent dans out_path
+    if stretched:  # TIFF 16 bits étiré (gamma 1/1.5) : prêt à regarder, les données linéaires restent dans out_path
         stretched_path = base + "_etire.tif"
         tifffile.imwrite(stretched_path, stretch_u16(result_f32), photometric="rgb")
     preview_path = base + "_preview.png"
-    iio.imwrite(preview_path, tonemap_u16(result_f32))
+    iio.imwrite(preview_path, tonemap_u16(result_f32, gamma=1.5))
     mask_path = base + "_mask.png"
     if fg_base is not None:
         # base (masque ONNX / peint) en BLANC, extension par dilatation en ORANGE, ciel en noir

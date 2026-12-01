@@ -91,7 +91,7 @@ def main(argv=None) -> None:
     p.add_argument("--load-threads", type=int, default=2,
                    help="RAW lus/dématricés en parallèle (lights et masters ; défaut 2)")
     p.add_argument("--stretched-tif", action="store_true",
-                   help="écrit aussi un TIFF 16 bits étiré (gamma 1/2.2) à côté du TIFF linéaire")
+                   help="écrit aussi un TIFF 16 bits étiré (gamma 1/1.5) à côté du TIFF linéaire")
     p.add_argument("--post-denoise", type=float, default=0.0, help="débruitage uniforme 0..1")
     p.add_argument("--fg-chroma", type=float, default=0.0,
                    help="débruitage chromatique de l'avant-plan, 0..1 (défaut 0 = désactivé)")
