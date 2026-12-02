@@ -3,8 +3,8 @@
 - Ciel : pixels recalés sur la référence (warp), pondérés par leur validité (bords).
 - Avant-plan : pixels bruts non recalés (il reste fixe), poids 1.
 - Le même chemin de calcul s'applique aux deux : moyenne, puis rejet sigma (passe 2)
-  ou rejet robuste (MAD) sur TOUS les pixels. Le masque ne sert qu'à choisir
-  si une pose est recalée ou non.
+  ou rejet robuste (MAD) sur TOUS les pixels. Le masque exclut aussi du ciel les
+  pixels dont la source appartient à l'avant-plan.
 
 Le débruitage post-empilement est fait dans pipeline.py, sur l'image entière.
 """
@@ -22,6 +22,14 @@ def feather(mask_u8: np.ndarray, sigma: float) -> np.ndarray:
     m = mask_u8.astype(np.float32) / 255.0
     k = int(max(3, round(sigma))) | 1
     return cv2.GaussianBlur(m, (k, k), sigma)
+
+
+def _clean_weight(fg_full, transform, size, r0, r1, val):
+    """Retire du poids les pixels dont la source appartient à l'avant-plan."""
+    if fg_full is None or transform is None:
+        return val
+    fg_src, _ = warp_to_ref_valid_band(fg_full, transform, size, r0, r1)
+    return val * (1.0 - np.clip(fg_src, 0.0, 1.0))
 
 
 STACK_BAND_BYTES = 1_500_000_000  # mémoire de travail visée par bande de lignes
@@ -75,14 +83,16 @@ def stack_frames(
                 tag = f" [bande {_k + 1}/{nb}]" if nb > 1 else ""
                 progress_cb(stage, i, n, msg + tag)
 
-        out[r0:r1] = _stack_rows(get_frame, transforms, fg_w[r0:r1], (w, h), r0, r1, mode, kappa, cb, fast)
+        out[r0:r1] = _stack_rows(
+            get_frame, transforms, fg_w[r0:r1], (w, h), r0, r1, mode, kappa, cb, fast, fg_full=fg_w
+        )
     return out
 
 
-def _frame_samples(get_frame, transforms, i, size, r0, r1, fg3):
+def _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full=None):
     """Échantillon de la pose i pour les lignes [r0, r1).
 
-    Ciel : pixel recalé (warp), pondéré par sa validité.
+    Ciel : pixel recalé (warp), pondéré par sa validité et son masque source.
     Avant-plan : pixel brut non recalé, poids 1.
     Au bord du masque, les deux se mélangent, normalisés par le poids total.
     Retourne (échantillon HxWx3, poids HxWx1, bande brute HxWx3).
@@ -92,6 +102,7 @@ def _frame_samples(get_frame, transforms, i, size, r0, r1, fg3):
     if img.shape[:2] != (h, w):
         raise ValueError(f"Image {i} : taille {img.shape[:2]} différente de la référence {(h, w)}.")
     wimg, val = warp_to_ref_valid_band(img, transforms[i], size, r0, r1)
+    val = _clean_weight(fg_full, transforms[i], size, r0, r1, val)
     img_b = img[r0:r1]
     sky3 = 1.0 - fg3
     wsky = sky3 * val[..., None]
@@ -100,14 +111,14 @@ def _frame_samples(get_frame, transforms, i, size, r0, r1, fg3):
     return samp.astype(np.float32), den.astype(np.float32), img_b
 
 
-def _stack_rows(get_frame, transforms, fg_b, size, r0, r1, mode, kappa, cb, fast=False):
+def _stack_rows(get_frame, transforms, fg_b, size, r0, r1, mode, kappa, cb, fast=False, fg_full=None):
     """Empile les lignes [r0, r1) : même moyenne et même rejet pour ciel et avant-plan."""
     w, h = size
     bh = r1 - r0
     n = len(transforms)
     fg3 = fg_b[..., None]
     if mode == "robust":
-        return _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb)
+        return _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb, fg_full=fg_full)
 
     reuse = fast and mode == "sigma"
     if reuse:
@@ -119,7 +130,7 @@ def _stack_rows(get_frame, transforms, fg_b, size, r0, r1, mode, kappa, cb, fast
     cnt = np.zeros((bh, w, 1), np.float32)
     ref_img = None
     for i in range(n):
-        s, d, img_b = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3)
+        s, d, img_b = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full)
         if reuse:
             sbuf[i] = s
             dbuf[i] = d
@@ -147,7 +158,7 @@ def _stack_rows(get_frame, transforms, fg_b, size, r0, r1, mode, kappa, cb, fast
         if reuse:
             s, d = sbuf[i], dbuf[i]
         else:
-            s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3)
+            s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full)
         valid = (np.abs(s - mean) <= lim).all(axis=2, keepdims=True) & safe & (d > 0.5)
         wv = valid * d
         acc3 += s * wv
@@ -158,7 +169,7 @@ def _stack_rows(get_frame, transforms, fg_b, size, r0, r1, mode, kappa, cb, fast
     return np.where(cnt3 > 0, acc3 / np.maximum(cnt3, 1e-6), fallback).astype(np.float32)
 
 
-def _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb):
+def _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb, fg_full=None):
     """Rejet centré sur la médiane (MAD), appliqué à tous les pixels, ciel et avant-plan."""
     w, h = size
     bh = r1 - r0
@@ -166,7 +177,7 @@ def _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb):
     buf = np.empty((n, bh, w, 3), np.float32)
     val = np.zeros((n, bh, w), bool)
     for i in range(n):
-        s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3)
+        s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full)
         buf[i] = s
         val[i] = d[..., 0] > 0.5
         cb(2, i, f"Statistiques {i + 1}/{n}")

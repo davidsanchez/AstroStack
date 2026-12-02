@@ -2,7 +2,7 @@
 import numpy as np
 import cv2
 
-from astrostack.stacker import stack_frames, feather
+from astrostack.stacker import _clean_weight, stack_frames, feather
 from astrostack.stars import warp_to_ref_valid, warp_to_ref_valid_band
 
 
@@ -31,6 +31,18 @@ def test_band_warp_matches_full_warp():
             # OpenCV quantifie l'interpolation (1/32 px) : écart max < 1 niveau sur 65535
             assert np.abs(band - full[r0:r1]).max() < 1.0
             assert np.array_equal(vband, vfull[r0:r1])
+
+
+def test_clean_weight_excludes_warped_foreground_source():
+    h, w = 7, 8
+    fg = np.zeros((h, w), np.float32)
+    fg[3, 2] = 1.0
+    transform = np.array([[1, 0, 1], [0, 1, 0]], np.float64)
+
+    weight = _clean_weight(fg, transform, (w, h), 0, h, np.ones((h, w), np.float32))
+
+    assert weight[3, 3] == 0.0
+    assert weight[3, 2] == 1.0
 
 
 def test_sigma_bands_equal_single_band():
