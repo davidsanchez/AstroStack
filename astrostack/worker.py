@@ -33,3 +33,36 @@ class StackWorker(QThread):
             self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(f"{type(exc).__name__} : {exc}")
+
+
+class StarWorker(QThread):
+    """Thread de suppression des étoiles (annulable, comme StackWorker)."""
+
+    progressed = Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, cfg: dict, parent=None):
+        super().__init__(parent)
+        self._cfg = cfg
+        self._cancel = False
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    def run(self) -> None:
+        from .pipeline import CancelledError
+        from .starless import run_starless_job
+
+        try:
+            res = run_starless_job(
+                progress_cb=self.progressed.emit,
+                should_cancel=lambda: self._cancel,
+                **self._cfg,
+            )
+            self.done.emit(res)
+        except CancelledError:
+            self.cancelled.emit()
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{type(exc).__name__} : {exc}")

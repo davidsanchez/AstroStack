@@ -15,6 +15,9 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
   nets, sans blocs) — le masque reste **éditable au pinceau** (repeinture, gomme, seuil, inverser) ;
   en CLI : `--auto-mask ml` (nécessite `pip install onnxruntime`, extra `ml`) ;
 - **sigma clipping** pour rejeter avions, satellites, lucioles ;
+- **mode étoiles** après l'empilement : retire les étoiles du résultat ou d'une autre image,
+  avec masque ciel peint ou généré par ONNX. Le masque ciel est distinct du masque d'avant-plan
+  de l'empilement : **il faut le refaire dans le mode étoiles** ;
 - **marge d'empilement** réglable : élargit l'avant-plan uniquement pour l'empilement afin de
   limiter les fantômes autour des objets fixes (20 px par défaut dans l'interface, 5 px en CLI) ;
 - **débruitage uniforme optionnel** du ciel et de l'avant-plan après empilement, réglable
@@ -52,6 +55,14 @@ python run.py
 3. Choisissez le dossier de sortie avec **Choisir…** ; **Ouvrir** permet de l'afficher dans le gestionnaire de fichiers.
 4. En mode simple, réglez au besoin la **marge d'empilement** (20 px par défaut). **Écrire aussi un TIFF étiré** est coché par défaut ; décochez-le si vous ne souhaitez pas cette version prête à regarder. La marge élargit l'avant-plan pour l'empilement uniquement ; elle ne change ni le masque exporté ni la correction de pollution lumineuse.
 5. **« Lancer »** crée un TIFF linéaire nommé d'après l'image de référence, suivi de `_Astrostack`, ainsi qu'un aperçu PNG et un masque PNG. Si le nom existe déjà, un numéro est ajouté pour éviter l'écrasement. Le TIFF étiré est créé par défaut dans l'interface. En CLI, il faut préciser `--stretched-tif`.
+
+### Retirer les étoiles
+
+Après l'empilement, activez **Mode étoiles**. Choisissez le résultat de l'empilement ou une autre
+image, puis peignez en rouge les éléments d'avant-plan à protéger (ou utilisez le masque automatique
+ONNX). **Ce masque ciel est indépendant du masque d'avant-plan utilisé pour empiler : refaites-le
+dans le mode étoiles, même si vous avez déjà peint un masque pour l'empilement.** Cliquez sur
+**Retirer les étoiles** pour enregistrer l'image sans étoiles, les étoiles extraites et le masque.
 
 Le bouton **Réinitialiser**, à côté du mode Expert, retire les images, masques et aperçus et restaure les paramètres de traitement et de pollution lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.
 
@@ -122,7 +133,7 @@ Le masque ML (ONNX) est inclus ; son modèle (~14 Mo) est téléchargé au premi
 ## Publier une nouvelle version (build automatique)
 
 1. Mettre à jour la version dans `astrostack/__init__.py` (`__version__`) et `pyproject.toml`.
-2. Créer et pousser un tag : `git tag v1.2.0 && git push origin v1.2.0`.
+2. Créer et pousser un tag : `git tag v2.0.0 && git push origin v2.0.0`.
 3. GitHub Actions (`.github/workflows/release.yml`) compile l'application sur macOS et Windows, puis crée la
    Release avec le `.dmg` et l'installeur `.exe`. Le même workflow peut être lancé à la main depuis
    l'onglet **Actions** (sans créer de Release, les fichiers sont dans les artefacts du run).
@@ -136,14 +147,14 @@ pip install -r requirements.txt onnxruntime pyinstaller
 python packaging/make_icons.py
 pyinstaller --noconfirm packaging/astrostack.spec
 # macOS : dist/AstroStack.app   Windows : dist/AstroStack/AstroStack.exe
-# (installeur Windows : ISCC /DAppVersion=1.2.0 packaging\astrostack.iss)
+# (installeur Windows : ISCC /DAppVersion=2.0.0 packaging\astrostack.iss)
 ```
 
 ## Historique
 
 Le détail de chaque version est dans [CHANGELOG.md](CHANGELOG.md).
 
-## Limites connues (v1) et pistes v2
+## Limites connues et pistes d'évolution
 
 - Si la référence est un RAW mais qu'un fichier de calibration est un TIFF/PNG, tout repasse en calibration post-dématriçage (log : message explicite).
 - Le masque ML segmente la classe « sky » d'ADE20K (indice 2) : sur des scènes de nuit très sombres, prévoir à retoucher au pinceau (c'est fait pour). Modèle surchargeable via `ASTROSTACK_ONNX_MODEL` / `ASTROSTACK_ONNX_URL`.

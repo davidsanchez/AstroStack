@@ -1,5 +1,8 @@
 """Interface graphique PySide6 (Qt) — macOS et Windows. Thème sombre « moderne » (Fusion).
 
+v1.3.0 :
+  - nouveau mode étoiles : suppression des étoiles et aperçu du masque.
+
 v0.8.18 :
   - fichier repris TEL QUEL (mainwindow-6.py) : flèches ▼/▶, « Darks » repliée par défaut,
     bouton « Masque ML (ONNX)… » déplacé SOUS la ligne Seuil/Bande/Rés., libellé
@@ -240,7 +243,7 @@ import os
 import sys
 
 import numpy as np
-from PySide6.QtCore import QEvent, QUrl, Qt, QSettings
+from PySide6.QtCore import QEvent, Qt, QSettings, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
@@ -261,9 +264,11 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QSplitter,
     QTabWidget,
     QToolButton,
@@ -274,7 +279,7 @@ from PySide6.QtWidgets import (
 from .maskwidget import MaskEditor
 from .theme import DARK_QSS
 from .widgets import CollapsibleBox
-from .worker import StackWorker
+from .worker import StackWorker, StarWorker
 from .preview import u16_to_qimage
 from .rawio import SUPPORTED_EXTS, list_image_files, load_image_linear
 from .zoomview import ZOOM_STEP, ResultCanvas, ZoomScroll
@@ -310,6 +315,16 @@ class MainWindow(QMainWindow):
         self._result_full: QPixmap | None = None  # aperçu résultat, pleine résolution
         self._stack_base = None   # stack linéaire AVANT correction PL (pour réappliquer)
         self._meta: dict = {}     # meta_out rempli par le pipeline (sky, fg_w, stack_raw…)
+        self._last_out: str | None = None   # TIFF du dernier empilement (source du mode étoiles)
+        self._star_file: str | None = None  # image choisie dans le mode étoiles
+        self._star_worker: StarWorker | None = None
+        self._star_key = None
+        self._star_full_shape: tuple[int, int] = (0, 0)
+        self._star_mask_src: str | None = None   # source du masque ciel courant (« stack » ou chemin)
+        self._star_mask_keep: np.ndarray | None = None   # masque ciel mis de côté (taille d'aperçu)
+        self._star_mask_keep_src: str | None = None      # source à laquelle il appartient
+        self._last_result: np.ndarray | None = None  # image linéaire affichée dans « Résultat »
+        self._zoom_views_ready = False
 
         central = QWidget(self)
         self.setCentralWidget(central)
@@ -354,7 +369,7 @@ class MainWindow(QMainWindow):
         lay_out.addWidget(self.edit_out, 1)
         lay_out.addWidget(btn_browse)
         btn_open_out = QPushButton(t("Ouvrir"))
-        btn_open_out.setToolTip(t("Ouvrir le dossier de sortie dans le gestionnaire de fichiers."))
+        btn_open_out.setToolTip(t("Ouvre le dossier de sortie dans le Finder ou l'Explorateur"))
         btn_open_out.clicked.connect(self._open_out_dir)
         lay_out.addWidget(btn_open_out)
         left.addWidget(box_out)
@@ -768,6 +783,12 @@ class MainWindow(QMainWindow):
 
         # éléments masqués en mode simple (les valeurs restent celles de l'interface)
         self._expert_only = [box_flat, box_bias, box_opt, box_lp, self.log]  # barre de progression visible en mode simple
+        self.star_panel = self._build_star_panel()
+        self.left_stack = QStackedWidget()
+        self.left_stack.addWidget(self.panel_scroll)   # index 0 : mode normal
+        self.left_stack.addWidget(self.star_panel)     # index 1 : mode étoiles
+        self.left_stack.setMinimumWidth(360)
+        self.left_stack.setMaximumWidth(360)
         # ---------- zone droite ----------
         right = QVBoxLayout()
         topbar = QHBoxLayout()
@@ -818,6 +839,11 @@ class MainWindow(QMainWindow):
         self.btn_expert.toggled.connect(self._set_expert_mode)
         zoom_bar.addSpacing(12)
         zoom_bar.addWidget(self.btn_expert)
+        self.btn_star = QPushButton(t("Mode étoiles : OFF"))
+        self.btn_star.setCheckable(True)
+        self.btn_star.setToolTip(t("Mode étoiles : supprime les étoiles de l'empilement ou d'une autre image."))
+        self.btn_star.toggled.connect(self._set_star_mode)
+        zoom_bar.addWidget(self.btn_star)
         zoom_bar.addWidget(self.btn_reset)
         # bascule de langue (FR / EN) : visible en mode simple et expert ; effet au prochain lancement
         self.btn_lang = QPushButton("English" if language() == "fr" else "Français")
@@ -851,17 +877,28 @@ class MainWindow(QMainWindow):
         self.result_scroll.setWidget(self.result_canvas)
         self.result_canvas.installEventFilter(self)
         self.result_scroll.viewport().installEventFilter(self)
-        self.tabs.addTab(self.result_scroll, t("Résultat"))
+        self.result_stack = QStackedWidget()
+        self.result_stack.addWidget(self.result_scroll)      # page 0 : résultat de l'empilement
+        self.tabs.addTab(self.result_stack, t("Résultat"))   # page 1 (mode étoiles) ajoutée ci-dessous
         self.tabs.setTabToolTip(1, t("Aperçu de l’image empilée ; utilisez les commandes de zoom pour l’inspecter."))
+        self.starless_canvas = ResultCanvas()
+        self.starless_scroll = ZoomScroll()
+        self.starless_scroll.setWidget(self.starless_canvas)
+        self.starless_canvas.installEventFilter(self)
+        self.starless_scroll.viewport().installEventFilter(self)
+        self.starless_scroll.resized.connect(self._update_zoom_label)
+        self.tabs.addTab(self.starless_scroll, t("Sans étoiles"))
+        self._build_star_editor_tab()
         self.tabs.currentChanged.connect(lambda _i: self._update_zoom_label())
         self.mask_scroll.resized.connect(self._update_zoom_label)
         self.result_scroll.resized.connect(self._update_zoom_label)
+        self._zoom_views_ready = True
         right.addWidget(self.tabs, 1)
 
         rightw = QWidget()
         rightw.setLayout(right)
 
-        self.splitter.addWidget(self.panel_scroll)
+        self.splitter.addWidget(self.left_stack)
         self.splitter.addWidget(rightw)
         self.splitter.setChildrenCollapsible(True)
         self.splitter.setSizes([256, 864])
@@ -881,8 +918,8 @@ class MainWindow(QMainWindow):
             "Ctrl+M": (t("Générer le masque automatique (ONNX)"), self._ml_mask),
             "Ctrl+Return": (t("Lancer l'empilement"), self._run),
             "Escape": (t("Arrêter l'empilement"), self._on_stop),
-            t("X"): (t("Gomme (on/off)"), lambda: self.chk_erase.setChecked(not self.chk_erase.isChecked())),
-            t("I"): (t("Inverser le masque"), lambda: self.mask_editor.invert_mask()),
+            t("X"): (t("Gomme (on/off)"), self._toggle_erase),
+            t("I"): (t("Inverser le masque"), self._invert_current),
             "+": (t("Pinceau plus gros"), lambda: self._bump_brush(+10)),
             "=": (t("Pinceau plus gros (clavier US)"), lambda: self._bump_brush(+10)),
             "-": (t("Pinceau plus petit"), lambda: self._bump_brush(-10)),
@@ -900,12 +937,13 @@ class MainWindow(QMainWindow):
 
     # ---------- persistance ----------
     def closeEvent(self, ev) -> None:
+        self._zoom_views_ready = False
         SETTINGS.setValue("geometry", self.saveGeometry())
         SETTINGS.setValue("panel_visible", self.btn_toggle.isChecked())
         super().closeEvent(ev)
 
     def _toggle_panel(self, checked: bool) -> None:
-        self.panel_scroll.setVisible(checked)
+        self.left_stack.setVisible(checked)
         self.btn_toggle.setText("<<" if checked else ">>")
 
     def _on_box_toggled(self, _checked: bool) -> None:
@@ -1118,42 +1156,24 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, t("Dossier de sortie"), self._out_dir)
         if d:
             self._out_dir = d
-            self.edit_out.setText(self._out_dir)
+            self.edit_out.setText(d)
             self.edit_out.setToolTip(self._out_dir)
+            if hasattr(self, "lbl_star_out"):
+                self.lbl_star_out.setText(d)
 
-    def _open_out_dir(self):
+    def _open_out_dir(self) -> None:
+        """Ouvre le dossier de sortie dans le gestionnaire de fichiers du système."""
+        try:
+            os.makedirs(self._out_dir, exist_ok=True)   # le dossier peut ne pas exister encore
+        except OSError as exc:
+            QMessageBox.warning(self, t("Dossier de sortie"), str(exc))
+            return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(self._out_dir)):
-            QMessageBox.warning(
-                self,
-                t("Dossier de sortie"),
-                t("Impossible d'ouvrir le dossier de sortie : {path}").format(path=self._out_dir),
-            )
+            self._log(t("Impossible d'ouvrir le dossier : {d}").format(d=self._out_dir))
 
     def _on_erase_toggled(self, v: bool) -> None:
         self.mask_editor.erase = v
         self._log(t("Gomme activée (efface le masque peint)") if v else t("Pinceau (peint l'avant-plan)"))
-
-    def _bump_brush(self, delta: int) -> None:
-        """Change la taille du pinceau (synchronisée avec le slider « Pinceau»)."""
-        v = min(self.slider_brush.maximum(), max(self.slider_brush.minimum(), self.slider_brush.value() + delta))
-        self.slider_brush.setValue(v)
-        self._log(t("Pinceau : {v} px").format(v=v))
-
-    def eventFilter(self, obj, ev):
-        """Molette de la souris sur l'aperçu de la référence -> pinceau +/- 10 px."""
-        if ev.type() == QEvent.Wheel and obj in (self.mask_editor, self.mask_scroll.viewport(),
-                                                 self.result_canvas, self.result_scroll.viewport()):
-            delta = ev.angleDelta().y()
-            if delta and (ev.modifiers() & Qt.ControlModifier):
-                # Ctrl + molette : zoom de la vue active
-                view = self.mask_editor if obj in (self.mask_editor, self.mask_scroll.viewport()) else self.result_canvas
-                view.zoom_by(ZOOM_STEP if delta > 0 else 1.0 / ZOOM_STEP)
-                self._update_zoom_label()
-                return True
-            if delta and obj in (self.mask_editor, self.mask_scroll.viewport()):
-                self._bump_brush(+10 if delta > 0 else -10)
-                return True  # événement consommé : la molette ne fait pas défiler la vue
-        return super().eventFilter(obj, ev)
 
     def _toggle_language(self) -> None:
         new = "en" if language() == "fr" else "fr"
@@ -1189,9 +1209,466 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    # ---------- mode étoiles (v1.3.1 : masque de ciel) ----------
+    def _build_star_editor_tab(self) -> None:
+        """Page « mode étoiles » de l'onglet Résultat : image à traiter et masque ciel."""
+        self.star_editor = MaskEditor()
+        self.star_mask_scroll = ZoomScroll()
+        self.star_mask_scroll.setWidget(self.star_editor)
+        self.star_editor.installEventFilter(self)
+        self.star_mask_scroll.viewport().installEventFilter(self)
+        self.star_mask_scroll.resized.connect(self._update_zoom_label)
+        self.result_stack.addWidget(self.star_mask_scroll)   # page 1 : mode étoiles
+
+    def _build_star_mask_box(self) -> QGroupBox:
+        box = QGroupBox(t("Masque ciel"))
+        lay = QVBoxLayout(box)
+        note = QLabel(t("Peignez l'avant-plan en rouge : il ne sera jamais modifié. "
+                        "Les étoiles ne sont retirées que sur le ciel non peint."))
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        row_b = QHBoxLayout()
+        row_b.addWidget(QLabel(t("Pinceau")))
+        self.slider_star_brush = QSlider(Qt.Horizontal)
+        self.slider_star_brush.setRange(4, 300)
+        self.slider_star_brush.setValue(40)
+        self.slider_star_brush.valueChanged.connect(lambda v: setattr(self.star_editor, "brush_size", v))
+        row_b.addWidget(self.slider_star_brush, 1)
+        lay.addLayout(row_b)
+
+        row_t = QHBoxLayout()
+        self.chk_star_erase = QCheckBox(t("Gomme"))
+        self.chk_star_erase.toggled.connect(lambda v: setattr(self.star_editor, "erase", bool(v)))
+        btn_inv = QPushButton(t("Inverser"))
+        btn_inv.setToolTip(t("Inverse le masque : peint ↔ non peint"))
+        btn_inv.clicked.connect(lambda: self.star_editor.invert_mask())
+        btn_clr = QPushButton(t("Effacer"))
+        btn_clr.clicked.connect(lambda: self.star_editor.clear_mask())
+        row_t.addWidget(self.chk_star_erase)
+        row_t.addStretch(1)
+        row_t.addWidget(btn_inv)
+        row_t.addWidget(btn_clr)
+        lay.addLayout(row_t)
+
+        row_ml = QHBoxLayout()
+        btn_ml = QPushButton(t("Masque auto (ONNX)"))
+        btn_ml.setToolTip(t("Calcule le ciel avec le modèle ONNX (réglages ci-dessous). Remplace le masque peint."))
+        btn_ml.clicked.connect(self._star_ml_mask)
+        btn_rl = QPushButton(t("Recharger"))
+        btn_rl.setToolTip(t("Recharge l'image et efface le masque."))
+        btn_rl.clicked.connect(lambda: self._load_star_preview(force=True, reset_mask=True))
+        row_ml.addWidget(btn_ml, 1)
+        row_ml.addWidget(btn_rl)
+        lay.addLayout(row_ml)
+
+        row_sky = QHBoxLayout()
+        self.chk_star_top = QCheckBox(t("Dégradé ciel"))
+        self.chk_star_top.setChecked(True)
+        self.spin_star_boost = QDoubleSpinBox()
+        self.spin_star_boost.setRange(0.0, 3.0)
+        self.spin_star_boost.setSingleStep(0.1)
+        self.spin_star_boost.setDecimals(2)
+        self.spin_star_boost.setValue(0.5)
+        self.spin_star_boost.setMaximumWidth(80)
+        row_sky.addWidget(self.chk_star_top, 1)
+        row_sky.addWidget(QLabel(t("Facteur")))
+        row_sky.addWidget(self.spin_star_boost)
+        lay.addLayout(row_sky)
+
+        self.chk_star_lum = QCheckBox(t("Affiner la luminance"))
+        self.chk_star_lum.setChecked(True)
+        lay.addWidget(self.chk_star_lum)
+
+        row_lum = QHBoxLayout()
+        row_lum.setContentsMargins(0, 0, 0, 0)
+        row_lum.setSpacing(2)
+        row_lum.addWidget(QLabel(t("Seuil")))
+        self.spin_star_thr = QSpinBox()
+        self.spin_star_thr.setRange(0, 255)
+        self.spin_star_thr.setValue(0)
+        self.spin_star_thr.setMaximumWidth(52)
+        row_lum.addWidget(self.spin_star_thr)
+        row_lum.addWidget(QLabel(t("Bande")))
+        self.spin_star_band = QSpinBox()
+        self.spin_star_band.setRange(0, 200)
+        self.spin_star_band.setValue(40)
+        self.spin_star_band.setMaximumWidth(52)
+        row_lum.addWidget(self.spin_star_band)
+        row_lum.addWidget(QLabel(t("Rés.")))
+        self.spin_star_res = QSpinBox()
+        self.spin_star_res.setRange(800, 3200)
+        self.spin_star_res.setSingleStep(400)
+        self.spin_star_res.setValue(2000)
+        self.spin_star_res.setSuffix(" px")
+        self.spin_star_res.setMaximumWidth(72)
+        row_lum.addWidget(self.spin_star_res)
+        lay.addLayout(row_lum)
+
+        btn_def = QPushButton(t("Par défaut"))
+        btn_def.clicked.connect(self._reset_star_mask_params)
+        lay.addWidget(btn_def)
+        return box
+
+    def _reset_star_mask_params(self) -> None:
+        self.chk_star_top.setChecked(True)
+        self.spin_star_boost.setValue(0.5)
+        self.chk_star_lum.setChecked(True)
+        self.spin_star_thr.setValue(0)
+        self.spin_star_band.setValue(40)
+        self.spin_star_res.setValue(2000)
+
+    def _build_star_panel(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(4)
+
+        box_src = QGroupBox(t("Image à traiter"))
+        lay_src = QVBoxLayout(box_src)
+        self.rb_star_stack = QRadioButton(t("Résultat de l'empilement"))
+        self.rb_star_file = QRadioButton(t("Autre image…"))
+        self.rb_star_stack.setChecked(True)
+        self.rb_star_stack.toggled.connect(self._on_star_source_changed)
+        self.rb_star_file.toggled.connect(self._on_star_source_changed)
+        row = QHBoxLayout()
+        row.addWidget(self.rb_star_file, 1)
+        btn_pick = QPushButton(t("Choisir…"))
+        btn_pick.clicked.connect(self._pick_star_file)
+        row.addWidget(btn_pick)
+        self.lbl_star_src = QLabel("—")
+        self.lbl_star_src.setWordWrap(True)
+        lay_src.addWidget(self.rb_star_stack)
+        lay_src.addLayout(row)
+        lay_src.addWidget(self.lbl_star_src)
+        lay.addWidget(box_src)
+
+        box_out_s = QGroupBox(t("Dossier de sortie"))
+        lay_out_s = QHBoxLayout(box_out_s)
+        self.lbl_star_out = QLabel(self._out_dir)
+        self.lbl_star_out.setWordWrap(True)
+        btn_out_s = QPushButton(t("Choisir…"))
+        btn_out_s.clicked.connect(self._browse_out)
+        btn_open_s = QPushButton(t("Ouvrir"))
+        btn_open_s.setToolTip(t("Ouvre le dossier de sortie dans le Finder ou l'Explorateur"))
+        btn_open_s.clicked.connect(self._open_out_dir)
+        lay_out_s.addWidget(self.lbl_star_out, 1)
+        lay_out_s.addWidget(btn_out_s)
+        lay_out_s.addWidget(btn_open_s)
+        lay.addWidget(box_out_s)
+
+        lay.addWidget(self._build_star_mask_box())
+
+        box_par = QGroupBox(t("Réglages étoiles"))
+        form = QFormLayout(box_par)
+        self.spin_star_sigma = QDoubleSpinBox()
+        self.spin_star_sigma.setRange(1.0, 10.0)
+        self.spin_star_sigma.setSingleStep(0.5)
+        self.spin_star_sigma.setDecimals(1)
+        self.spin_star_sigma.setValue(4.0)
+        self.spin_star_sigma.setToolTip(t("Seuil de détection en écarts-types. Plus bas = plus d'étoiles détectées."))
+        form.addRow(t("Seuil (σ)"), self.spin_star_sigma)
+        self.spin_star_size = QSpinBox()
+        self.spin_star_size.setRange(3, 40)
+        self.spin_star_size.setValue(12)
+        self.spin_star_size.setSuffix(" px")
+        self.spin_star_size.setToolTip(t("Rayon maximal d'étoile traitée."))
+        form.addRow(t("Taille max des étoiles"), self.spin_star_size)
+        self.spin_star_grow = QSpinBox()
+        self.spin_star_grow.setRange(0, 10)
+        self.spin_star_grow.setValue(2)
+        self.spin_star_grow.setSuffix(" px")
+        self.spin_star_grow.setToolTip(t("Marge ajoutée autour de chaque étoile, pour retirer son halo."))
+        form.addRow(t("Marge autour"), self.spin_star_grow)
+        lay.addWidget(box_par)
+
+        row_btn = QHBoxLayout()
+        self.btn_star_run = QPushButton(t("▶ Retirer les étoiles"))
+        self.btn_star_run.setStyleSheet("font-weight: bold; padding: 6px; background-color: #2f5d8a; border-color: #4a90d9;")
+        self.btn_star_run.clicked.connect(self._run_star)
+        row_btn.addWidget(self.btn_star_run, 1)
+        self.btn_star_stop = QPushButton(t("⏹ Arrêter"))
+        self.btn_star_stop.setEnabled(False)
+        self.btn_star_stop.clicked.connect(self._stop_star)
+        row_btn.addWidget(self.btn_star_stop)
+        lay.addLayout(row_btn)
+
+        self.star_progress = QProgressBar()
+        self.star_progress.setRange(0, 1)
+        self.star_progress.setValue(0)
+        lay.addWidget(self.star_progress)
+
+        self.star_log = QPlainTextEdit()
+        self.star_log.setReadOnly(True)
+        self.star_log.setMaximumBlockCount(300)
+        self.star_log.setMinimumHeight(90)
+        self.star_log.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.star_log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lay.addWidget(self.star_log)
+        lay.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(w)
+        return scroll
+
+    def _star_log(self, msg: str) -> None:
+        self.star_log.appendPlainText(msg)
+
+    def _set_star_mode(self, on: bool) -> None:
+        if not on:
+            self._stash_star_mask()
+        on = bool(on)
+        self.left_stack.setCurrentWidget(self.star_panel if on else self.panel_scroll)
+        self.btn_star.setText(t("Mode étoiles : ON") if on else t("Mode étoiles : OFF"))
+        self.result_stack.setCurrentIndex(1 if on else 0)
+        if on:
+            self.tabs.setCurrentIndex(1)
+            self._on_star_source_changed()
+        self._update_zoom_label()
+
+    def _pick_star_file(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(
+            self, t("Choisir une image étirée"), self._last_dir,
+            t("Images (*.tif *.tiff *.png *.jpg *.jpeg);;Tous les fichiers (*)"))
+        if f:
+            self._star_file = f
+            self.rb_star_file.setChecked(True)
+            self._on_star_source_changed()
+
+    def _star_input(self) -> dict | None:
+        """Image à traiter : le résultat affiché ou le fichier choisi."""
+        if self.rb_star_file.isChecked():
+            if not self._star_file:
+                return None
+            return dict(
+                name=os.path.splitext(os.path.basename(self._star_file))[0],
+                img=None,
+                path=self._star_file,
+                stretch=False,
+            )
+        if self._last_result is None:
+            return None
+        from .imaging import stretch_u16
+
+        stem = os.path.splitext(os.path.basename(self._last_out or "astrostack_result.tif"))[0]
+        return dict(
+            name=stem,
+            img=stretch_u16(self._last_result).astype(np.float32),
+            path=None,
+            stretch=False,
+        )
+
+    def _on_star_source_changed(self, *_args) -> None:
+        inp = self._star_input()
+        if inp is None:
+            self.lbl_star_src.setText(t("Aucune image : lancez un empilement ou choisissez une image."))
+            return
+        if inp["img"] is not None:
+            self.lbl_star_src.setText(
+                t("Résultat de l'empilement : {n}").format(n=inp["name"]))
+        else:
+            self.lbl_star_src.setText(os.path.basename(inp["path"]))
+        self._load_star_preview()
+
+    def _stash_star_mask(self) -> None:
+        """Met de côté le masque ciel courant, hors de l'éditeur (qui peut être rechargé)."""
+        if not self.star_editor.has_image():
+            return
+        m = self.star_editor.get_mask()
+        if m is not None and m.any():
+            self._star_mask_keep = m
+            self._star_mask_keep_src = self._star_mask_src
+
+    def _load_star_preview(self, force: bool = False, reset_mask: bool = False) -> None:
+        """Charge l'image à traiter dans l'onglet Résultat (mode étoiles).
+        Le masque ciel est mis de côté avant tout rechargement, puis restauré si la source
+        est la même et si la taille de l'aperçu n'a pas changé."""
+        import cv2
+        from .preview import u8_rgb_to_qimage
+        from .starless import load_stretched
+
+        inp = self._star_input()
+        if inp is None:
+            return
+        if inp["img"] is not None:
+            key = ("stack", id(self._last_result))
+            src_id = "stack"
+        else:
+            src_id = inp["path"]
+            try:
+                key = (inp["path"], os.path.getmtime(inp["path"]))
+            except OSError:
+                key = (inp["path"], None)
+        if not force and key == self._star_key and self.star_editor.has_image():
+            return
+
+        if not reset_mask:
+            self._stash_star_mask()
+        else:
+            self._star_mask_keep = None
+        self._star_mask_src = src_id
+        self._star_key = key
+        self._star_log(t("Chargement de {n}…").format(n=inp["name"]))
+        QApplication.processEvents()
+        try:
+            img = inp["img"] if inp["img"] is not None else load_stretched(inp["path"])
+        except Exception as exc:  # noqa: BLE001
+            self._star_key = None
+            self._star_full_shape = (0, 0)
+            self.star_editor.clear_image()
+            self._star_log(t("ERREUR lecture : {e}").format(e=exc))
+            return
+        self._star_full_shape = img.shape[:2]
+        u8 = (np.clip(img / 65535.0, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+        h, w = u8.shape[:2]
+        s = min(1.0, 2000.0 / max(h, w))
+        if s < 1.0:
+            u8 = cv2.resize(u8, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+        self.star_editor.set_image(u8_rgb_to_qimage(u8))
+        keep = self._star_mask_keep
+        if keep is not None and not reset_mask and self._star_mask_keep_src == src_id:
+            if keep.shape == self.star_editor.get_mask().shape:
+                self.star_editor.set_mask(keep)
+                self._star_log(t("Masque ciel conservé."))
+            else:
+                self._star_log(t("Masque ciel non conservé : la taille de l'image a changé."))
+                self._star_mask_keep = None
+        elif keep is not None and self._star_mask_keep_src != src_id:
+            self._star_log(t("Masque ciel non conservé : la source a changé."))
+            self._star_mask_keep = None
+        else:
+            self._star_log(t("Peignez l'avant-plan en rouge, ou utilisez « Masque auto (ONNX) »."))
+        self._update_zoom_label()
+
+    def _star_ml_mask(self) -> None:
+        """Masque ciel ONNX calculé sur l'image à traiter, avec les réglages du mode étoiles."""
+        import cv2
+        from .mlmask import require_onnxruntime, sky_to_foreground_mask
+        from .preview import qimage_to_u8_rgb
+
+        if not self.star_editor.has_image():
+            QMessageBox.warning(self, t("Masque ciel"), t("Aucune image chargée."))
+            return
+        try:
+            require_onnxruntime()
+        except ImportError:
+            QMessageBox.information(self, t("Masque ciel"),
+                                    t("Le masque ML a besoin de onnxruntime :\n\n    pip install onnxruntime"))
+            return
+        qimg = self.star_editor.image()
+        if qimg is None:
+            QMessageBox.warning(self, t("Masque ciel"), t("Aucune image chargée."))
+            return
+        u8 = qimage_to_u8_rgb(qimg)
+        h, w = u8.shape[:2]
+        mx = self.spin_star_res.value()
+        if max(h, w) > mx:
+            s = mx / max(h, w)
+            u8 = cv2.resize(u8, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+        self._star_log(t("Masque ML : inférence en cours…"))
+        QApplication.processEvents()
+        try:
+            fg = sky_to_foreground_mask(
+                u8,
+                debug_cb=self._star_log,
+                top_gradient=self.chk_star_top.isChecked(),
+                top_boost=self.spin_star_boost.value(),
+                grow=0,
+                lum_refine=self.chk_star_lum.isChecked(),
+                lum_thr=(self.spin_star_thr.value() or None),
+                lum_edge=self.spin_star_band.value() > 0,
+                edge_band=self.spin_star_band.value(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._star_log(t("ERREUR masque ML : {e}").format(e=exc))
+            QMessageBox.critical(self, t("Masque ciel"), str(exc))
+            return
+        self.star_editor.set_mask(fg)
+        self._star_log(t("Masque ML appliqué : retouchez au pinceau si besoin."))
+
+    def _run_star(self) -> None:
+        inp = self._star_input()
+        if inp is None:
+            QMessageBox.warning(self, t("Mode étoiles"), t("Aucune image à traiter."))
+            return
+        if self._star_worker is not None and self._star_worker.isRunning():
+            return
+        self._load_star_preview()
+
+        import cv2
+        fg_full = None
+        m = self.star_editor.get_mask() if self.star_editor.has_image() else None
+        if m is not None and m.any():
+            H, W = self._star_full_shape
+            if m.shape != (H, W):
+                m = cv2.resize(m, (W, H), interpolation=cv2.INTER_LINEAR)
+            fg_full = (m > 127).astype(np.uint8) * 255
+            self._star_log(t("Avant-plan protégé : {p:.1f} % de l'image.").format(
+                p=100.0 * float((fg_full > 0).mean())))
+        else:
+            self._star_log(t("Aucun avant-plan peint : les étoiles sont retirées sur toute l'image."))
+
+        cfg = dict(
+            src_path=inp["path"],
+            img=inp["img"],
+            name=inp["name"],
+            stretch_input=inp["stretch"],
+            out_dir=self._out_dir,
+            fg_mask=fg_full,
+            threshold_sigma=self.spin_star_sigma.value(),
+            max_star_radius=self.spin_star_size.value(),
+            grow=self.spin_star_grow.value(),
+        )
+        self.btn_star_run.setEnabled(False)
+        self.btn_star_stop.setEnabled(True)
+        self.star_progress.setRange(0, 0)
+        self._star_log(t("Traitement de {n}…").format(n=inp["name"]))
+        self._star_worker = StarWorker(cfg, self)
+        self._star_worker.progressed.connect(self._star_log)
+        self._star_worker.done.connect(self._on_star_done)
+        self._star_worker.failed.connect(self._on_star_failed)
+        self._star_worker.cancelled.connect(self._on_star_cancelled)
+        self._star_worker.start()
+
+    def _stop_star(self) -> None:
+        if self._star_worker is not None and self._star_worker.isRunning():
+            self._star_worker.cancel()
+            self.btn_star_stop.setEnabled(False)
+            self._star_log(t("Arrêt demandé…"))
+
+    def _star_idle(self) -> None:
+        self.btn_star_run.setEnabled(True)
+        self.btn_star_stop.setEnabled(False)
+        self.star_progress.setRange(0, 1)
+        self.star_progress.setValue(1)
+
+    def _on_star_done(self, res: dict) -> None:
+        self._star_idle()
+        self.starless_canvas.set_pixmap(QPixmap(res["preview"]))
+        self.tabs.setCurrentIndex(2)   # « Sans étoiles »
+        self._star_log(res["summary"])
+        self._update_zoom_label()
+
+    def _on_star_failed(self, msg: str) -> None:
+        self._star_idle()
+        self._star_log(t("ERREUR : ") + msg)
+        QMessageBox.critical(self, t("Erreur"), msg)
+
+    def _on_star_cancelled(self) -> None:
+        self._star_idle()
+        self._star_log(t("Traitement annulé."))
+
     def _zoom_view(self):
-        """Vue dont la barre de zoom règle l'échelle : aperçu de référence ou résultat."""
-        return self.mask_editor if self.tabs.currentIndex() == 0 else self.result_canvas
+        """Vue dont la barre de zoom règle l'échelle, selon l'onglet et le mode."""
+        i = self.tabs.currentIndex()
+        if i == 0:
+            return self.mask_editor
+        if i == 1:
+            return self.star_editor if self.btn_star.isChecked() else self.result_canvas
+        return self.starless_canvas
 
     def _zoom_current(self, factor: float) -> None:
         self._zoom_view().zoom_by(factor)
@@ -1199,14 +1676,54 @@ class MainWindow(QMainWindow):
 
     def _update_zoom_label(self, *_args) -> None:
         view = self._zoom_view()
-        if view is self.mask_editor and not self.mask_editor.has_image():
+        if isinstance(view, MaskEditor) and not view.has_image():
             self.lbl_zoom.setText("")
             return
-        if view is self.result_canvas and self.result_canvas._pix is None:
+        if isinstance(view, ResultCanvas) and view._pix is None:
             self.lbl_zoom.setText("")
             return
         pct = round(view.zoom_scale() * 100)
         self.lbl_zoom.setText(t("{p} %  (ajusté)").format(p=pct) if view.zoom_is_fit() else f"{pct} %")
+
+    def _bump_brush(self, delta: int) -> None:
+        """Taille du pinceau du mode actif (stacking ou étoiles)."""
+        sl = self.slider_star_brush if self.btn_star.isChecked() else self.slider_brush
+        v = min(sl.maximum(), max(sl.minimum(), sl.value() + delta))
+        sl.setValue(v)
+        self._log(t("Pinceau : {v} px").format(v=v))
+
+    def _toggle_erase(self) -> None:
+        cb = self.chk_star_erase if self.btn_star.isChecked() else self.chk_erase
+        cb.setChecked(not cb.isChecked())
+
+    def _invert_current(self) -> None:
+        (self.star_editor if self.btn_star.isChecked() else self.mask_editor).invert_mask()
+
+    def eventFilter(self, obj, ev):
+        """Molette : pinceau +/- 10 px ; Ctrl + molette : zoom de la vue active."""
+        if ev.type() == QEvent.Wheel and self._zoom_views_ready:
+            mask_views = (self.mask_editor, self.mask_scroll.viewport())
+            res_views = (self.result_canvas, self.result_scroll.viewport())
+            starless_views = (self.starless_canvas, self.starless_scroll.viewport())
+            star_views = (self.star_editor, self.star_mask_scroll.viewport())
+            if obj in mask_views + res_views + starless_views + star_views:
+                delta = ev.angleDelta().y()
+                if delta and (ev.modifiers() & Qt.ControlModifier):
+                    if obj in star_views:
+                        view = self.star_editor
+                    elif obj in mask_views:
+                        view = self.mask_editor
+                    elif obj in starless_views:
+                        view = self.starless_canvas
+                    else:
+                        view = self.result_canvas
+                    view.zoom_by(ZOOM_STEP if delta > 0 else 1.0 / ZOOM_STEP)
+                    self._update_zoom_label()
+                    return True
+                if delta and (obj in mask_views or obj in star_views):
+                    self._bump_brush(+10 if delta > 0 else -10)
+                    return True
+        return super().eventFilter(obj, ev)
 
     def _show_shortcuts(self) -> None:
         """F1 : affiche les raccourcis clavier (boîte de dialogue + log)."""
@@ -1309,6 +1826,7 @@ class MainWindow(QMainWindow):
         mode = ["sigma", "mean"][self.combo_mode.currentIndex()]
         ref_index = self._ref_index()
         out_path = self._unique_out()
+        self._last_out = out_path
         cfg = dict(
             lights=self._lights,
             darks=self._darks or None,
@@ -1350,6 +1868,8 @@ class MainWindow(QMainWindow):
             t("Empilement de {n} lights (référence : {name}, #{i}) -> {out}").format(
                 n=len(self._lights), name=os.path.basename(self._lights[ref_index]), i=ref_index + 1, out=out_path)
         )
+        if self.btn_star.isChecked():
+            self._stash_star_mask()
         self._worker = StackWorker(cfg, self)
         self._worker.progressed.connect(self._on_progress)
         self._worker.done.connect(self._on_done)
@@ -1365,6 +1885,7 @@ class MainWindow(QMainWindow):
             self._log(msg)
 
     def _on_done(self, result):
+        self._last_result = result   # même tableau que l'onglet « Résultat »
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.btn_reset.setEnabled(True)
@@ -1375,6 +1896,8 @@ class MainWindow(QMainWindow):
         qimg = u16_to_qimage(result)
         self._result_full = QPixmap.fromImage(qimg)  # pleine résolution conservée
         self._fit_result()
+        if self.btn_star.isChecked():
+            self._on_star_source_changed()   # recharge le nouveau résultat dans le mode étoiles
         self._log(t("Terminé ! TIFF 16 bits + aperçu PNG + masque PNG écrits dans le dossier de sortie."))
 
     def _lp_feather_value(self):
@@ -1413,6 +1936,7 @@ class MainWindow(QMainWindow):
         strength = self.spin_lp.value() / 100.0
         feather_v = self._lp_feather_value()
         out_path = self._unique_out()
+        self._last_out = out_path
         try:
             import imageio.v3 as iio
 
@@ -1446,6 +1970,10 @@ class MainWindow(QMainWindow):
             if fg_w is None:
                 fg_w = np.zeros(out.shape[:2], np.float32)
             paths = _save_result(out_path, out, fg_w, fg_base=self._meta.get("fg_raw"))
+            self._last_result = out     # la réapplication PL remplace le résultat affiché
+            if self.btn_star.isChecked():
+                self._on_star_source_changed()
+            self._last_out = out_path
             qimg = u16_to_qimage(out)
             self._result_full = QPixmap.fromImage(qimg)
             self._fit_result()
@@ -1484,7 +2012,8 @@ class MainWindow(QMainWindow):
 
     def _reset_workspace(self) -> None:
         """Efface les images chargées, masques et aperçus de la session courante."""
-        if self._worker is not None and self._worker.isRunning():
+        if (self._worker is not None and self._worker.isRunning()
+                or self._star_worker is not None and self._star_worker.isRunning()):
             return
         answer = QMessageBox.question(
             self,
@@ -1511,9 +2040,25 @@ class MainWindow(QMainWindow):
         self._ref_cache = None
         self._result_full = None
         self._stack_base = None
+        self._last_result = None
+        self._last_out = None
+        self._star_file = None
+        self._star_key = None
+        self._star_full_shape = (0, 0)
+        self._star_mask_src = None
+        self._star_mask_keep = None
+        self._star_mask_keep_src = None
         self._meta.clear()
         self._set_ref_label(None)
         self.mask_editor.clear_image()
+        self.star_editor.clear_image()
+        self.rb_star_stack.setChecked(True)
+        self._reset_star_mask_params()
+        self.slider_star_brush.setValue(40)
+        self.chk_star_erase.setChecked(False)
+        self.spin_star_sigma.setValue(4.0)
+        self.spin_star_size.setValue(12)
+        self.spin_star_grow.setValue(2)
         self.mask_editor.erase = False
         self.mask_editor.paint_fit = False
         self.chk_erase.setChecked(False)
@@ -1543,17 +2088,27 @@ class MainWindow(QMainWindow):
         self.chk_lp_shared.setChecked(True)
         self.btn_speed.setChecked(False)
         self._set_speed_mode(False)
+        self.btn_star.setChecked(False)
         self.result_canvas.set_pixmap(None)
+        self.starless_canvas.set_pixmap(None)
         self.mask_editor.zoom_fit()
+        self.star_editor.zoom_fit()
         self.result_canvas.zoom_fit()
+        self.starless_canvas.zoom_fit()
+        self.result_stack.setCurrentIndex(0)
         self.tabs.setCurrentIndex(0)
-        for scroll in (self.mask_scroll, self.result_scroll):
+        for scroll in (
+            self.mask_scroll, self.result_scroll, self.starless_scroll,
+            self.star_mask_scroll,
+        ):
             scroll.horizontalScrollBar().setValue(0)
             scroll.verticalScrollBar().setValue(0)
         self.btn_lp_redo.setEnabled(False)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.log.clear()
+        self.star_log.clear()
+        self._on_star_source_changed()
         self._update_zoom_label()
         self._log(t("Session et paramètres réinitialisés."))
 

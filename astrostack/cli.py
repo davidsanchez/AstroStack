@@ -124,7 +124,26 @@ def main(argv=None) -> None:
         "(ex. astrostack_result.tif), sans re-stacker : écrit <base>_pl.tif + aperçu. "
         "Le ciel est détecté automatiquement sur ce TIFF (masque automatique).",
     )
+    p.add_argument("--remove-stars", metavar="IMAGE", help="v1.3.0 : supprime les étoiles de IMAGE (TIFF étiré)")
+    p.add_argument("--star-sigma", type=float, default=4.0)
+    p.add_argument("--star-size", type=int, default=12)
+    p.add_argument("--star-grow", type=int, default=2)
+    p.add_argument("--star-stretch", action="store_true", help="IMAGE est linéaire : l'étirer avant traitement")
     args = p.parse_args(argv)
+
+    if args.remove_stars:
+        from .starless import run_starless_job
+
+        res = run_starless_job(
+            args.remove_stars,
+            stretch_input=args.star_stretch,
+            threshold_sigma=args.star_sigma,
+            max_star_radius=args.star_size,
+            grow=args.star_grow,
+            progress_cb=print,
+        )
+        print("Terminé :", res)
+        return
 
     if args.lp_redo:  # correction PL seule, sans empilement
         import os
