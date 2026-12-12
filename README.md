@@ -16,8 +16,8 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
   en CLI : `--auto-mask ml` (nécessite `pip install onnxruntime`, extra `ml`) ;
 - **sigma clipping** pour rejeter avions, satellites, lucioles ;
 - **mode étoiles** après l'empilement : retire les étoiles du résultat ou d'une autre image,
-  avec masque ciel peint ou généré par ONNX. Le masque ciel est distinct du masque d'avant-plan
-  de l'empilement : **il faut le refaire dans le mode étoiles** ;
+  avec masque ciel peint ou généré par ONNX. Pour le résultat de l'empilement, **le masque
+  d'avant-plan de l'empilement est repris automatiquement** (retouchable au pinceau) ;
 - **marge d'empilement** réglable : élargit l'avant-plan uniquement pour l'empilement afin de
   limiter les fantômes autour des objets fixes (20 px par défaut dans l'interface, 5 px en CLI) ;
 - **débruitage uniforme optionnel** du ciel et de l'avant-plan après empilement, réglable
@@ -60,8 +60,9 @@ python run.py
 
 Après l'empilement, activez **Mode étoiles**. Choisissez le résultat de l'empilement ou une autre
 image, puis peignez en rouge les éléments d'avant-plan à protéger (ou utilisez le masque automatique
-ONNX). **Ce masque ciel est indépendant du masque d'avant-plan utilisé pour empiler : refaites-le
-dans le mode étoiles, même si vous avez déjà peint un masque pour l'empilement.** Cliquez sur
+ONNX). **Pour le résultat de l'empilement, le masque d'avant-plan utilisé pour empiler est repris
+automatiquement** : retouchez-le au pinceau si besoin (« Recharger » le remet à l'identique). Pour une
+autre image, le masque est à peindre ou à générer. Cliquez sur
 **Retirer les étoiles** pour enregistrer l'image sans étoiles, les étoiles extraites et le masque.
 
 Le bouton **Réinitialiser**, à côté du mode Expert, retire les images, masques et aperçus et restaure les paramètres de traitement et de pollution lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.

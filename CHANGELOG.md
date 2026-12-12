@@ -1,6 +1,7 @@
 # Historique des versions
 
 Les versions les plus récentes sont en haut.
+- **v2.0.1** — **mode étoiles : le masque d'avant-plan de l'empilement est repris** comme masque ciel quand on traite le résultat de l'empilement (redimensionné à l'aperçu ; retouchable au pinceau). Un nouvel empilement remplace le masque ciel par son propre masque ; les retouches faites en mode étoiles restent tant que le résultat ne change pas (y compris après « Réappliquer la PL »). « Recharger » revient au masque de l'empilement. Pour une autre image, le masque reste à peindre.
 - **v2.0.0** — **mode étoiles** : suppression des étoiles depuis le résultat de l'empilement ou une autre image, avec aperçu, masque ciel peint ou généré par ONNX, traitement annulable et export de l'image sans étoiles, des étoiles extraites et du masque. Le masque ciel du mode étoiles est distinct du masque d'avant-plan de l'empilement : il faut le refaire en entrant dans le mode étoiles. Dossier de sortie partagé avec l'empilement.
 - **v1.4.0** --**amélioration de l'empilement de l'avant plan. Plus de fantôme lors d'empilement de nombreuses photos**
 - **v1.3.0** — **meilleur rejection du bruit sur l'avant plan et amélioration de l'interface utilisateur**

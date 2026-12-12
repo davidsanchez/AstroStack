@@ -323,6 +323,9 @@ class MainWindow(QMainWindow):
         self._star_mask_src: str | None = None   # source du masque ciel courant (« stack » ou chemin)
         self._star_mask_keep: np.ndarray | None = None   # masque ciel mis de côté (taille d'aperçu)
         self._star_mask_keep_src: str | None = None      # source à laquelle il appartient
+        self._stack_run_mask: np.ndarray | None = None   # masque d'avant-plan du stacking en cours
+        self._stack_fg_mask: np.ndarray | None = None    # masque d'avant-plan du dernier empilement terminé
+        self._stack_fg_mask_new = False                   # True : pas encore repris dans le mode étoiles
         self._last_result: np.ndarray | None = None  # image linéaire affichée dans « Résultat »
         self._zoom_views_ready = False
 
@@ -1256,7 +1259,7 @@ class MainWindow(QMainWindow):
         btn_ml.setToolTip(t("Calcule le ciel avec le modèle ONNX (réglages ci-dessous). Remplace le masque peint."))
         btn_ml.clicked.connect(self._star_ml_mask)
         btn_rl = QPushButton(t("Recharger"))
-        btn_rl.setToolTip(t("Recharge l'image et efface le masque."))
+        btn_rl.setToolTip(t("Recharge l'image. Le masque est effacé, ou remplacé par celui de l'empilement pour le résultat de l'empilement."))
         btn_rl.clicked.connect(lambda: self._load_star_preview(force=True, reset_mask=True))
         row_ml.addWidget(btn_ml, 1)
         row_ml.addWidget(btn_rl)
@@ -1502,10 +1505,15 @@ class MainWindow(QMainWindow):
                 key = (inp["path"], os.path.getmtime(inp["path"]))
             except OSError:
                 key = (inp["path"], None)
-        if not force and key == self._star_key and self.star_editor.has_image():
+        from_stack = src_id == "stack" and self._stack_fg_mask_new
+        if not force and not from_stack and key == self._star_key and self.star_editor.has_image():
             return
 
-        if not reset_mask:
+        if from_stack:
+            # nouvel empilement : son masque d'avant-plan remplace l'ancien masque ciel
+            self._stack_fg_mask_new = False
+            self._star_mask_keep = None
+        elif not reset_mask:
             self._stash_star_mask()
         else:
             self._star_mask_keep = None
@@ -1529,19 +1537,45 @@ class MainWindow(QMainWindow):
             u8 = cv2.resize(u8, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
         self.star_editor.set_image(u8_rgb_to_qimage(u8))
         keep = self._star_mask_keep
+        restored = False
         if keep is not None and not reset_mask and self._star_mask_keep_src == src_id:
             if keep.shape == self.star_editor.get_mask().shape:
                 self.star_editor.set_mask(keep)
                 self._star_log(t("Masque ciel conservé."))
+                restored = True
             else:
                 self._star_log(t("Masque ciel non conservé : la taille de l'image a changé."))
                 self._star_mask_keep = None
         elif keep is not None and self._star_mask_keep_src != src_id:
             self._star_log(t("Masque ciel non conservé : la source a changé."))
             self._star_mask_keep = None
-        else:
+        # résultat de l'empilement sans masque ciel à restaurer : on reprend son masque d'avant-plan
+        if not restored and not (src_id == "stack" and self._apply_stack_fg_mask()):
             self._star_log(t("Peignez l'avant-plan en rouge, ou utilisez « Masque auto (ONNX) »."))
         self._update_zoom_label()
+
+    def _apply_stack_fg_mask(self) -> bool:
+        """Pose le masque d'avant-plan du dernier empilement comme masque ciel.
+        L'empilement est dans la géométrie de la référence : seul un redimensionnement
+        est nécessaire (au plus proche, pour garder un masque 0/255 net)."""
+        import cv2
+
+        m = self._stack_fg_mask
+        if m is None or not self.star_editor.has_image():
+            return False
+        target = self.star_editor.get_mask().shape
+        if m.ndim == 3:
+            m = m[..., 0]
+        r_src = m.shape[1] / max(1, m.shape[0])
+        r_dst = target[1] / max(1, target[0])
+        if abs(r_src - r_dst) > 0.02 * r_dst:
+            self._star_log(t("Masque de l'empilement non repris : proportions différentes de l'image."))
+            return False
+        if m.shape != target:
+            m = cv2.resize(m, (target[1], target[0]), interpolation=cv2.INTER_NEAREST)
+        self.star_editor.set_mask(np.where(m > 127, 255, 0).astype(np.uint8))
+        self._star_log(t("Masque d'avant-plan de l'empilement repris : retouchez au pinceau si besoin."))
+        return True
 
     def _star_ml_mask(self) -> None:
         """Masque ciel ONNX calculé sur l'image à traiter, avec les réglages du mode étoiles."""
@@ -1822,6 +1856,8 @@ class MainWindow(QMainWindow):
         if self._worker is not None and self._worker.isRunning():
             return
         mask = self.mask_editor.get_mask() if self.mask_editor.has_image() else None
+        # repris par le mode étoiles une fois l'empilement terminé
+        self._stack_run_mask = mask.copy() if mask is not None and mask.any() else None
         scale = [1.0, 0.5, 0.25][self.combo_scale.currentIndex()]
         mode = ["sigma", "mean"][self.combo_mode.currentIndex()]
         ref_index = self._ref_index()
@@ -1886,6 +1922,9 @@ class MainWindow(QMainWindow):
 
     def _on_done(self, result):
         self._last_result = result   # même tableau que l'onglet « Résultat »
+        # le masque d'avant-plan de cet empilement devient le masque ciel du mode étoiles
+        self._stack_fg_mask = self._stack_run_mask
+        self._stack_fg_mask_new = True
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.btn_reset.setEnabled(True)
@@ -2048,6 +2087,9 @@ class MainWindow(QMainWindow):
         self._star_mask_src = None
         self._star_mask_keep = None
         self._star_mask_keep_src = None
+        self._stack_run_mask = None
+        self._stack_fg_mask = None
+        self._stack_fg_mask_new = False
         self._meta.clear()
         self._set_ref_label(None)
         self.mask_editor.clear_image()

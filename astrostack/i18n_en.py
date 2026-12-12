@@ -205,7 +205,7 @@ EN = {
     "Peignez l'avant-plan en rouge, ou utilisez « Masque auto (ONNX) ».": "Paint the foreground in red, or use \"Auto mask (ONNX)\".",
     "Aucune image chargée.": "No image loaded.",
     "Calcule le ciel avec le modèle ONNX (réglages ci-dessous). Remplace le masque peint.": "Computes the sky with the ONNX model (settings below). Replaces the painted mask.",
-    "Recharge l'image et efface le masque.": "Reloads the image and clears the mask.",
+    "Recharge l'image. Le masque est effacé, ou remplacé par celui de l'empilement pour le résultat de l'empilement.": "Reloads the image. The mask is cleared, or replaced by the stacking mask for the stacking result.",
     "Le masque ML a besoin de onnxruntime :\n\n    pip install onnxruntime": "The ML mask needs onnxruntime:\n\n    pip install onnxruntime",
     "Masque ML : inférence en cours…": "ML mask: running inference…",
     "Masque ML appliqué : retouchez au pinceau si besoin.": "ML mask applied: touch up with the brush if needed.",
@@ -228,6 +228,8 @@ EN = {
     "Masque ciel conservé.": "Sky mask kept.",
     "Masque ciel non conservé : la taille de l'image a changé.": "Sky mask discarded: the image size has changed.",
     "Masque ciel non conservé : la source a changé.": "Sky mask discarded: the source has changed.",
+    "Masque d'avant-plan de l'empilement repris : retouchez au pinceau si besoin.": "Foreground mask from the stacking reused: touch up with the brush if needed.",
+    "Masque de l'empilement non repris : proportions différentes de l'image.": "Stacking mask not reused: the image proportions differ.",
     # --- traitement (starless.py) ---
     "Lecture de {n}…": "Reading {n}…",
     "Image linéaire : étirement appliqué avant traitement.": "Linear image: stretch applied before processing.",
