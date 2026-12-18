@@ -128,8 +128,28 @@ Les versions prêtes à installer sont publiées dans la page **Releases** du d�
   (ou : `xattr -dr com.apple.quarantine /Applications/AstroStack.app`).
 - **Windows (64 bits)** : `AstroStack-Setup-<version>.exe` → lancer l'installeur. SmartScreen peut afficher un
   avertissement (« éditeur inconnu ») : **Informations complémentaires → Exécuter quand même**.
+  Le **Contrôle intelligent des applications** (Smart App Control) de Windows 11 est plus strict : il vérifie
+  chaque fichier de l'application (exe, dll, pyd) et n'offre **aucun** bouton pour passer outre. Tant que la
+  version installée n'est pas signée, il faut soit le désactiver (**Sécurité Windows → Contrôle des applications
+  et du navigateur → Paramètres du Contrôle intelligent des applications → Désactivé** ; selon la version de Windows,
+  le réactiver ensuite peut exiger une réinstallation), soit attendre une version signée.
 
 Le masque ML (ONNX) est inclus ; son modèle (~14 Mo) est téléchargé au premier usage.
+
+### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Auteurs, relecteurs et approbateurs (committers, reviewers, approvers) : David Sanchez
+  ([@davidsanchez](https://github.com/davidsanchez)).
+- Seuls les binaires construits par GitHub Actions depuis ce dépôt sont signés (`AstroStack.exe` et
+  l'installeur), après approbation manuelle de chaque release.
+
+**Confidentialité** : AstroStack ne transmet aucune donnée personnelle ni aucune image. La seule connexion
+réseau est le téléchargement, au premier usage du masque ML, du modèle ONNX public
+(`Xenova/segformer-b0-finetuned-ade-512-512` sur Hugging Face) ; l'adresse peut être changée avec
+`ASTROSTACK_ONNX_URL`. L'application se désinstalle depuis les Paramètres de Windows.
 
 ## Publier une nouvelle version (build automatique)
 
@@ -138,6 +158,33 @@ Le masque ML (ONNX) est inclus ; son modèle (~14 Mo) est téléchargé au premi
 3. GitHub Actions (`.github/workflows/release.yml`) compile l'application sur macOS et Windows, puis crée la
    Release avec le `.dmg` et l'installeur `.exe`. Le même workflow peut être lancé à la main depuis
    l'onglet **Actions** (sans créer de Release, les fichiers sont dans les artefacts du run).
+
+### Signature Windows (SignPath Foundation)
+
+Les releases Windows sont signées gratuitement par [SignPath Foundation](https://signpath.org) (voir
+« Code signing policy » plus bas). La signature s'active dès que le secret `SIGNPATH_API_TOKEN` existe ;
+sinon le build continue sans signer et affiche un avertissement. À créer dans
+**Settings → Secrets and variables → Actions** :
+
+| Nom | Type | Contenu |
+|---|---|---|
+| `SIGNPATH_API_TOKEN` | secret | jeton d'API de l'utilisateur CI SignPath (rôle « submitter ») |
+| `SIGNPATH_ORGANIZATION_ID` | variable | identifiant de l'organisation SignPath |
+| `SIGNPATH_PROJECT_SLUG` | variable (facultative) | slug du projet SignPath (défaut `astrostack`) |
+| `SIGNPATH_APP_CONFIG_SLUG` | variable (facultative) | configuration d'artefact de l'exe (défaut `app`) |
+| `SIGNPATH_SETUP_CONFIG_SLUG` | variable (facultative) | configuration d'artefact de l'installeur (défaut `installer`) |
+| `SIGNPATH_SIGNING_POLICY_SLUG` | variable (facultative) | force une politique ; sinon `release-signing` pour les tags `v*` et `test-signing` pour les tags `-test` et les lancements manuels |
+
+Déroulement : PyInstaller → envoi d'`AstroStack.exe` à SignPath (configuration
+[`packaging/signpath/app.xml`](packaging/signpath/app.xml)) → installeur Inno Setup → envoi de l'installeur
+([`packaging/signpath/installer.xml`](packaging/signpath/installer.xml)). Avec `release-signing`, chaque
+demande attend l'approbation manuelle dans SignPath (2 par release). Le nom de produit et la version
+(`__version__`) sont écrits dans les deux exe et vérifiés par SignPath.
+
+Limites : SignPath Foundation ne signe que les binaires construits depuis le code du projet. Les DLL/pyd
+tiers sont livrés tels quels (beaucoup sont déjà signés par leur éditeur : Python, Qt, onnxruntime ; la
+liste des non signés est dans le résumé de chaque run) et le désinstalleur n'est pas signé.
+`packaging/sign_windows.ps1` permet de tout signer avec son propre certificat RSA (voir son en-tête).
 
 L'icône est générée par `packaging/make_icons.py` (source : `packaging/icon.png`, redessinable avec `--draw`).
 

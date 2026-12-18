@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath : configuration d'artefact « app » (à recopier dans le projet SignPath).
+  Artefact envoyé par la CI : zip contenant uniquement AstroStack.exe (construit depuis notre code).
+  SignPath Foundation exige que nom de produit et version soient imposés : la CI passe le
+  paramètre « version » (= __version__ de astrostack/__init__.py, écrit dans l'exe par le .spec).
+  Les DLL/pyd tiers ne sont pas envoyés : SignPath Foundation interdit de les signer.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="AstroStack.exe" product-name="AstroStack" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
