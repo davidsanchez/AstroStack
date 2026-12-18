@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath : configuration d'artefact « installer » (à recopier dans le projet SignPath).
+  Artefact envoyé par la CI : zip contenant AstroStack-Setup-<version>.exe (Inno Setup).
+  Nom de produit et version viennent de astrostack.iss (AppName, /DFileVersion=...).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="AstroStack-Setup-*.exe" product-name="AstroStack" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

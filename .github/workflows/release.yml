@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: write
+  actions: read   # SignPath récupère l'artefact non signé du run
 
 jobs:
   build:
@@ -21,6 +22,13 @@ jobs:
           - os: windows-latest
             platform: windows-x64
     runs-on: ${{ matrix.os }}
+    env:
+      # Signature Authenticode Windows (SignPath) : activée seulement si le jeton d'API existe
+      # (sinon build non signé + avertissement). Seul le booléen est exposé, jamais le secret.
+      SIGNING_ENABLED: ${{ matrix.os == 'windows-latest' && secrets.SIGNPATH_API_TOKEN != '' }}
+      # Vrai certificat (approbation manuelle dans SignPath) pour les tags de release ;
+      # certificat de test pour les tags « -test » et les lancements manuels.
+      SIGNPATH_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || ((startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-test')) && 'release-signing' || 'test-signing') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -58,13 +66,139 @@ jobs:
           hdiutil create -volname "AstroStack" -srcfolder dist/dmg -ov -format UDZO \
             "dist/AstroStack-${VERSION}-${{ matrix.platform }}.dmg"
 
+      # ---------------------------------------------------------------------------------------------
+      # Windows : signature Authenticode par SignPath Foundation (si SIGNPATH_API_TOKEN est défini).
+      # SignPath Foundation ne signe que les binaires construits depuis notre code : AstroStack.exe et
+      # l'installeur. Les DLL/pyd tiers restent tels quels (beaucoup sont déjà signés par leur éditeur).
+      # Configurations d'artefact à recopier dans SignPath : packaging/signpath/*.xml
+      # ---------------------------------------------------------------------------------------------
+      - name: Signature désactivée (avertissement)
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED != 'true'
+        shell: pwsh
+        run: |
+          Write-Host "::warning title=Build Windows non signé::Secret SIGNPATH_API_TOKEN absent : AstroStack.exe et l'installeur ne sont pas signés (bloqués par le Contrôle intelligent des applications de Windows 11)."
+
+      - name: Version numérique (ressources Windows)
+        id: winver
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Version de astrostack/__init__.py : écrite dans AstroStack.exe (spec) et l'installeur,
+          # et transmise à SignPath qui vérifie ProductName / ProductVersion avant de signer.
+          $v = python -c "import astrostack; print(astrostack.__version__)"
+          if ($LASTEXITCODE -ne 0 -or -not $v) { throw "Version introuvable dans astrostack/__init__.py." }
+          $tag = "${{ steps.version.outputs.version }}"
+          if ($env:GITHUB_REF -like 'refs/tags/*' -and $tag -ne $v -and $tag -notlike "$v-*") {
+            Write-Host "::warning::Le tag ($tag) ne correspond pas à __version__ ($v)."
+          }
+          "numeric=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Version Windows : $v ; politique SignPath : $env:SIGNPATH_POLICY"
+
+      - name: Envoi d'AstroStack.exe non signé
+        id: unsigned-app
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-unsigned-app
+          path: dist/AstroStack/AstroStack.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Signature d'AstroStack.exe (SignPath)
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'astrostack' }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_APP_CONFIG_SLUG || 'app' }}
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.winver.outputs.numeric) }}
+          wait-for-completion: true
+          # release-signing : la CI attend l'approbation manuelle dans SignPath (1 h maximum)
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/app
+
+      - name: Remplacement par AstroStack.exe signé
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem signed\app -Recurse -File -Filter AstroStack.exe | Select-Object -First 1
+          if (-not $signed) { throw "AstroStack.exe signé introuvable dans signed\app." }
+          Copy-Item $signed.FullName dist\AstroStack\AstroStack.exe -Force
+
+      - name: Vérification des signatures
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature -LiteralPath dist\AstroStack\AstroStack.exe
+          Write-Host "AstroStack.exe : $($sig.Status) ($($sig.SignerCertificate.Subject))"
+          if ($sig.SignerCertificate) {
+            Write-Host "  clé : $($sig.SignerCertificate.PublicKey.Oid.FriendlyName) (Smart App Control exige RSA)"
+          }
+          # Certificat de test (test-signing) : non reconnu par Windows, seul release-signing doit être 'Valid'.
+          if ($env:SIGNPATH_POLICY -eq 'release-signing' -and $sig.Status -ne 'Valid') {
+            throw "AstroStack.exe n'a pas une signature valide ($($sig.Status))."
+          }
+          # Binaires tiers non signés : SignPath Foundation interdit de les signer ; on les liste seulement.
+          $unsigned = @(Get-ChildItem dist\AstroStack -Recurse -File -Include *.exe,*.dll,*.pyd |
+            Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' } |
+            ForEach-Object { $_.FullName.Substring((Resolve-Path dist\AstroStack).Path.Length + 1) })
+          $summary = @("### Binaires tiers non signés ($($unsigned.Count))", '',
+            'Signés par leur éditeur ou non : SignPath Foundation ne signe que le code du projet.', '')
+          $summary += $unsigned | ForEach-Object { "- ``$_``" }
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "$($unsigned.Count) binaire(s) tiers non signé(s) (liste dans le résumé du run)."
+
       - name: Installeur Windows (.exe)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.version }}"
           choco install innosetup -y --no-progress
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\astrostack.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "/DFileVersion=${{ steps.winver.outputs.numeric }}" packaging\astrostack.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC a échoué (code $LASTEXITCODE)." }
+
+      - name: Envoi de l'installeur non signé
+        id: unsigned-setup
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-unsigned-setup
+          path: dist/AstroStack-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Signature de l'installeur (SignPath)
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'astrostack' }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_SETUP_CONFIG_SLUG || 'installer' }}
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.winver.outputs.numeric) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/setup
+
+      - name: Remplacement par l'installeur signé
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $signed = @(Get-ChildItem signed\setup -Recurse -File -Filter 'AstroStack-Setup-*.exe')
+          if ($signed.Count -ne 1) { throw "Attendu 1 installeur signé dans signed\setup, trouvé $($signed.Count)." }
+          Copy-Item $signed[0].FullName (Join-Path dist $signed[0].Name) -Force
+          $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path dist $signed[0].Name)
+          Write-Host "$($signed[0].Name) : $($sig.Status) ($($sig.SignerCertificate.Subject))"
+          if ($env:SIGNPATH_POLICY -eq 'release-signing' -and $sig.Status -ne 'Valid') {
+            throw "L'installeur n'a pas une signature valide ($($sig.Status))."
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -83,6 +217,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # uniquement les paquets finaux (pas les artefacts signpath-unsigned-*)
+          pattern: "{macos,windows}-*"
           merge-multiple: true
 
       - uses: softprops/action-gh-release@v2
