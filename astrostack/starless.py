@@ -1,8 +1,10 @@
 """Suppression des étoiles (v1.3.2) — méthode classique, sans modèle.
 
-Entrée : image ÉTIRÉE (TIFF 16 bits de préférence, ou PNG/JPEG).
+Entrée : image ÉTIRÉE (TIFF 16 bits de préférence, ou PNG/JPEG), ou image LINÉAIRE
+(non étirée) de l'empilement avec linear=True (v2.1.0) : les étoiles sont alors détectées
+sur une copie étirée, mais retirées sur l'image linéaire, qui reste linéaire en sortie.
 Sorties, dans le dossier de sortie choisi :
-  <nom>_sansetoiles.tif       image sans étoiles (16 bits, étirée)
+  <nom>_sansetoiles.tif       image sans étoiles (16 bits, étirée ou linéaire comme l'entrée)
   <nom>_etoiles.tif           étoiles seules : image d'entrée − image sans étoiles
   <nom>_masqueetoiles.png     masque des étoiles (255 = étoile)
   <nom>_sansetoiles_apercu.png aperçu 8 bits
@@ -153,15 +155,29 @@ def _free_base(out_dir: str, stem: str) -> str:
     return cand
 
 
+def _stretch_like(x: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """Aperçu 8 bits de `x` avec l'étirement (percentiles + gamma) calculé sur `ref`,
+    pour que l'image sans étoiles ait le même rendu que l'image d'origine."""
+    r = np.clip(np.asarray(ref, np.float32) / 65535.0, 0.0, 1.0)
+    lo, hi = np.percentile(r, 0.1), np.percentile(r, 99.8)
+    if hi <= lo:
+        hi = lo + 1e-6
+    y = np.clip((np.asarray(x, np.float32) / 65535.0 - lo) / (hi - lo), 0.0, 1.0) ** (1.0 / 1.5)
+    return (y * 255.0).round().astype(np.uint8)
+
+
 def run_starless_job(src_path: str | None = None, *, img: np.ndarray | None = None,
                      name: str | None = None, out_dir: str | None = None,
-                     stretch_input: bool = False, fg_mask: np.ndarray | None = None,
+                     stretch_input: bool = False, linear: bool = False,
+                     fg_mask: np.ndarray | None = None,
                      threshold_sigma: float = 4.0, max_star_radius: int = 12, grow: int = 2,
                      progress_cb=None, should_cancel=None) -> dict:
     """Traite une image et écrit les fichiers dans `out_dir`.
 
-    img : image DÉJÀ ÉTIRÉE (float32 0..65535) fournie en mémoire, par exemple l'image
-          de l'onglet « Résultat ». Si None, l'image est lue depuis src_path.
+    img : image float32 0..65535 fournie en mémoire, par exemple l'image de l'onglet
+          « Résultat ». Si None, l'image est lue depuis src_path.
+    linear : img est LINÉAIRE (non étirée). La détection se fait sur une copie étirée ;
+             le retrait et les fichiers de sortie restent linéaires. L'aperçu est étiré.
     name : nom de base des fichiers de sortie (défaut : nom de src_path).
     """
     from .imaging import stretch_u16
@@ -207,7 +223,13 @@ def run_starless_job(src_path: str | None = None, *, img: np.ndarray | None = No
     check()
     say(t("Détection des étoiles sur le ciel (seuil {s} σ, taille max {r} px)…").format(
         s=threshold_sigma, r=max_star_radius))
-    mask = _star_mask(img, fg_b, threshold_sigma, max_star_radius, grow)
+    if linear:
+        say(t("Image linéaire : détection sur une copie étirée, retrait sur l'image linéaire."))
+        det = stretch_u16(img).astype(np.float32)
+    else:
+        det = img
+    mask = _star_mask(det, fg_b, threshold_sigma, max_star_radius, grow)
+    del det
     pct = 100.0 * float((mask > 0).mean())
 
     check()
@@ -231,7 +253,10 @@ def run_starless_job(src_path: str | None = None, *, img: np.ndarray | None = No
     tifffile.imwrite(p_tif, np.clip(starless, 0, 65535).round().astype(np.uint16), photometric="rgb")
     tifffile.imwrite(p_stars, stars.round().astype(np.uint16), photometric="rgb")
     iio.imwrite(p_mask, mask)
-    iio.imwrite(p_prev, (np.clip(starless / 65535.0, 0, 1) * 255).round().astype(np.uint8))
+    if linear:
+        iio.imwrite(p_prev, _stretch_like(starless, img))
+    else:
+        iio.imwrite(p_prev, (np.clip(starless / 65535.0, 0, 1) * 255).round().astype(np.uint8))
     files = [os.path.basename(p) for p in (p_tif, p_stars, p_mask, p_prev)]
 
     summary = t("Terminé : {p:.2f} % de l'image masquée. Dossier : {d}. Fichiers : {f}").format(
