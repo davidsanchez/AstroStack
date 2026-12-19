@@ -1341,7 +1341,19 @@ class MainWindow(QMainWindow):
         row.addWidget(btn_pick)
         self.lbl_star_src = QLabel("—")
         self.lbl_star_src.setWordWrap(True)
+        # v2.1.0 : par défaut, le résultat de l'empilement est traité NON étiré (linéaire)
+        self.chk_star_stretched = QCheckBox(t("Traiter l'image étirée"))
+        self.chk_star_stretched.setChecked(False)
+        self.chk_star_stretched.setToolTip(t(
+            "Décoché (défaut) : les étoiles sont retirées de l'image linéaire (non étirée) de "
+            "l'empilement ; les fichiers de sortie restent linéaires. Coché : elles sont retirées "
+            "de l'image étirée ; les fichiers de sortie sont étirés."))
+        self.chk_star_stretched.toggled.connect(self._on_star_source_changed)
+        row_st = QHBoxLayout()
+        row_st.setContentsMargins(20, 0, 0, 0)
+        row_st.addWidget(self.chk_star_stretched)
         lay_src.addWidget(self.rb_star_stack)
+        lay_src.addLayout(row_st)
         lay_src.addLayout(row)
         lay_src.addWidget(self.lbl_star_src)
         lay.addWidget(box_src)
@@ -1451,27 +1463,39 @@ class MainWindow(QMainWindow):
                 img=None,
                 path=self._star_file,
                 stretch=False,
+                linear=False,
             )
         if self._last_result is None:
             return None
         from .imaging import stretch_u16
 
         stem = os.path.splitext(os.path.basename(self._last_out or "astrostack_result.tif"))[0]
+        if self.chk_star_stretched.isChecked():
+            return dict(
+                name=stem + "_etire",
+                img=stretch_u16(self._last_result).astype(np.float32),
+                path=None,
+                stretch=False,
+                linear=False,
+            )
         return dict(
             name=stem,
-            img=stretch_u16(self._last_result).astype(np.float32),
+            img=np.asarray(self._last_result, dtype=np.float32),
             path=None,
             stretch=False,
+            linear=True,
         )
 
     def _on_star_source_changed(self, *_args) -> None:
+        self.chk_star_stretched.setEnabled(self.rb_star_stack.isChecked())
         inp = self._star_input()
         if inp is None:
             self.lbl_star_src.setText(t("Aucune image : lancez un empilement ou choisissez une image."))
             return
         if inp["img"] is not None:
+            kind = t("linéaire") if inp["linear"] else t("étirée")
             self.lbl_star_src.setText(
-                t("Résultat de l'empilement : {n}").format(n=inp["name"]))
+                t("Résultat de l'empilement : {n}").format(n=inp["name"]) + f" ({kind})")
         else:
             self.lbl_star_src.setText(os.path.basename(inp["path"]))
         self._load_star_preview()
@@ -1530,6 +1554,10 @@ class MainWindow(QMainWindow):
             self._star_log(t("ERREUR lecture : {e}").format(e=exc))
             return
         self._star_full_shape = img.shape[:2]
+        if inp.get("linear"):
+            from .imaging import stretch_u16
+
+            img = stretch_u16(img)   # l'aperçu est toujours affiché étiré
         u8 = (np.clip(img / 65535.0, 0.0, 1.0) * 255.0).round().astype(np.uint8)
         h, w = u8.shape[:2]
         s = min(1.0, 2000.0 / max(h, w))
@@ -1650,6 +1678,7 @@ class MainWindow(QMainWindow):
             img=inp["img"],
             name=inp["name"],
             stretch_input=inp["stretch"],
+            linear=inp["linear"],
             out_dir=self._out_dir,
             fg_mask=fg_full,
             threshold_sigma=self.spin_star_sigma.value(),
@@ -1660,6 +1689,9 @@ class MainWindow(QMainWindow):
         self.btn_star_stop.setEnabled(True)
         self.star_progress.setRange(0, 0)
         self._star_log(t("Traitement de {n}…").format(n=inp["name"]))
+        if inp["img"] is not None:
+            self._star_log(t("Image linéaire (non étirée) : sorties linéaires.") if inp["linear"]
+                           else t("Image étirée : sorties étirées."))
         self._star_worker = StarWorker(cfg, self)
         self._star_worker.progressed.connect(self._star_log)
         self._star_worker.done.connect(self._on_star_done)
@@ -2090,6 +2122,7 @@ class MainWindow(QMainWindow):
         self._stack_run_mask = None
         self._stack_fg_mask = None
         self._stack_fg_mask_new = False
+        self.chk_star_stretched.setChecked(False)
         self._meta.clear()
         self._set_ref_label(None)
         self.mask_editor.clear_image()

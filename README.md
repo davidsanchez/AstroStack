@@ -64,6 +64,10 @@ ONNX). **Pour le résultat de l'empilement, le masque d'avant-plan utilisé pour
 automatiquement** : retouchez-le au pinceau si besoin (« Recharger » le remet à l'identique). Pour une
 autre image, le masque est à peindre ou à générer. Cliquez sur
 **Retirer les étoiles** pour enregistrer l'image sans étoiles, les étoiles extraites et le masque.
+Par défaut, le résultat de l'empilement est traité **non étiré (linéaire)** : les étoiles sont détectées
+sur une copie étirée mais retirées de l'image linéaire, et les TIFF de sortie restent linéaires (l'aperçu
+est étiré). Cochez **Traiter l'image étirée** pour travailler sur l'image étirée ; les fichiers portent
+alors le suffixe `_etire` (ex. `IMG_0001_Astrostack_etire_sansetoiles.tif`).
 
 Le bouton **Réinitialiser**, à côté du mode Expert, retire les images, masques et aperçus et restaure les paramètres de traitement et de pollution lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.
 
