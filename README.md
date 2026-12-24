@@ -21,8 +21,8 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
 - **marge d'empilement** réglable : élargit l'avant-plan uniquement pour l'empilement afin de
   limiter les fantômes autour des objets fixes (20 px par défaut dans l'interface, 5 px en CLI) ;
 - **débruitage uniforme optionnel** du ciel et de l'avant-plan après empilement, réglable
-  dans « Stacking Options » ou avec `--post-denoise 0.2` (0 = désactivé) ;
-- **débruitage chromatique ciblé sur l'avant-plan**, réglable dans « Stacking Options »
+  dans « Options d'empilement » ou avec `--post-denoise 0.2` (0 = désactivé) ;
+- **débruitage chromatique ciblé sur l'avant-plan**, réglable dans « Options d'empilement »
   (50 % par défaut) ou avec `--fg-chroma 0.5` (désactivé par défaut en CLI ; nécessite un masque
   d'avant-plan) ;
 - export **TIFF 16 bits** (linéaire) + aperçu PNG + masque PNG.
@@ -51,14 +51,14 @@ python run.py
 ```
 
 1. **Ajouter** les lights (RAW) — l'image centrale est la référence par défaut ; cliquez sur une autre image pour la choisir — puis les **darks** (ISO/exposition/température proches des lights).
-2. Cliquez sur **« Peindre le masque sur la référence »** : peignez l'**avant-plan** en rouge (pinceau réglable, gomme, masque automatique, inverser, effacer).
+2. Dans l'onglet **Référence**, peignez l'**avant-plan** en rouge (pinceau réglable, gomme, masque automatique, inverser, effacer).
 3. Choisissez le dossier de sortie avec **Choisir…** ; **Ouvrir** permet de l'afficher dans le gestionnaire de fichiers.
 4. En mode simple, réglez au besoin la **marge d'empilement** (20 px par défaut). **Écrire aussi un TIFF étiré** est coché par défaut ; décochez-le si vous ne souhaitez pas cette version prête à regarder. La marge élargit l'avant-plan pour l'empilement uniquement ; elle ne change ni le masque exporté ni la correction de pollution lumineuse.
-5. **« Lancer »** crée un TIFF linéaire nommé d'après l'image de référence, suivi de `_Astrostack`, ainsi qu'un aperçu PNG et un masque PNG. Si le nom existe déjà, un numéro est ajouté pour éviter l'écrasement. Le TIFF étiré est créé par défaut dans l'interface. En CLI, il faut préciser `--stretched-tif`.
+5. **« Lancer l'empilement »**, toujours visible en bas du panneau, crée un TIFF linéaire nommé d'après l'image de référence, suivi de `_Astrostack`, ainsi qu'un aperçu PNG et un masque PNG. Si le nom existe déjà, un numéro est ajouté pour éviter l'écrasement. Le TIFF étiré est créé par défaut dans l'interface. En CLI, il faut préciser `--stretched-tif`.
 
 ### Retirer les étoiles
 
-Après l'empilement, activez **Mode étoiles**. Choisissez le résultat de l'empilement ou une autre
+Après l'empilement, passez de **Empilement** à **Mode étoiles** en haut de la fenêtre. Choisissez le résultat de l'empilement ou une autre
 image, puis peignez en rouge les éléments d'avant-plan à protéger (ou utilisez le masque automatique
 ONNX). **Pour le résultat de l'empilement, le masque d'avant-plan utilisé pour empiler est repris
 automatiquement** : retouchez-le au pinceau si besoin (« Recharger » le remet à l'identique). Pour une
@@ -69,7 +69,7 @@ sur une copie étirée mais retirées de l'image linéaire, et les TIFF de sorti
 est étiré). Cochez **Traiter l'image étirée** pour travailler sur l'image étirée ; les fichiers portent
 alors le suffixe `_etire` (ex. `IMG_0001_Astrostack_etire_sansetoiles.tif`).
 
-Le bouton **Réinitialiser**, à côté du mode Expert, retire les images, masques et aperçus et restaure les paramètres de traitement et de pollution lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.
+Le choix **Simple / Expert** règle le nombre de réglages affichés. Le bouton **Réinitialiser**, en haut à droite, retire les images, masques et aperçus et restaure les paramètres de traitement et de pollution lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.
 
 ## Utilisation (CLI, sans GUI)
 
