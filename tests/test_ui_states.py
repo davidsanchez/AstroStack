@@ -125,3 +125,19 @@ def test_segment_cannot_be_unset_by_clicking_twice(win):
     win.btn_expert.click()
     win.btn_expert.click()
     assert win.btn_expert.isChecked() and not win.log.isHidden()
+
+
+@pytest.mark.parametrize("expert", [False, True])
+def test_toggling_sections_keeps_window_size(win, expert):
+    win.btn_expert.setChecked(expert)
+    win.resize(1000, 700)
+    QApplication.processEvents()
+    size = win.size()
+    boxes = [b for b in win.findChildren(mw.CollapsibleBox) if not b.isHidden()]
+    assert len(boxes) == (6 if expert else 2)
+    for box in boxes:
+        for _ in range(2):   # déplier puis replier (ou l'inverse)
+            box.chk.click()
+            for _ in range(5):
+                QApplication.processEvents()
+            assert win.size() == size

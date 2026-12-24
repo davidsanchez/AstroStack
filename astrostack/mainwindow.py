@@ -785,10 +785,6 @@ class MainWindow(QMainWindow):
             "QScrollArea { border: none; background: transparent; }"
             "QScrollArea QScrollBar:horizontal { height: 0px; }"  # même "shown", une barre horizontale fait 0 px de haut -> invisible
         )
-        # déplier/replier une box ajuste la hauteur de la fenêtre (anti-compression)
-        for b in (box_img, box_dark, box_flat, box_bias, box_opt, box_lp):
-            b.chk.toggled.connect(self._on_box_toggled)
-
         # éléments masqués en mode simple (les valeurs restent celles de l'interface)
         # (barre de progression et état restent visibles en mode simple)
         self._expert_only = [box_flat, box_bias, box_opt, box_lp, self.log]
@@ -987,23 +983,6 @@ class MainWindow(QMainWindow):
     def _toggle_panel(self, checked: bool) -> None:
         self.left_stack.setVisible(checked)
         self.btn_toggle.setText(t("Masquer le panneau") if checked else t("Afficher le panneau"))
-
-    def _on_box_toggled(self, _checked: bool) -> None:
-        """v0.8.2 — Déplier / replier une box ajuste la HAUTEUR de la fenêtre pour que le
-        panneau gauche affiche tout son contenu (les boîtes ne sont plus compressées) ;
-        si ça ne tient pas à l'écran, la barre de défilement verticale prend le relais."""
-        panel = self.panel_scroll.widget()
-        if panel is None:
-            return
-        QApplication.processEvents()
-        # contenu défilant + pied du panneau + en-tête de la fenêtre
-        need = (panel.sizeHint().height() + 24
-                + self.stack_panel.height() - self.panel_scroll.height()
-                + self.height() - self.splitter.height())
-        screen = QApplication.primaryScreen().availableGeometry()
-        target = max(self.minimumHeight(), min(need, screen.height() - 40))
-        if abs(target - self.height()) > 4:
-            self.resize(self.width(), target)
 
     # ---------- listes de fichiers (✕ par item, ajout fichiers/dossier séparé) ----------
     def _make_list_row(self, box: CollapsibleBox, backing: list[str],
