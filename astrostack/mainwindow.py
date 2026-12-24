@@ -507,7 +507,7 @@ class MainWindow(QMainWindow):
         row_grow.addWidget(QLabel(t("Marge empilement (px)")))
         self.spin_stack_grow = QSpinBox()
         self.spin_stack_grow.setRange(0, 100)
-        self.spin_stack_grow.setValue(20)
+        self.spin_stack_grow.setValue(2)
         self.spin_stack_grow.setMaximumWidth(64)
         self.spin_stack_grow.setToolTip(
             t("Élargit l'avant-plan de N px pour le SEUL empilement : le ciel n'est pas recalé "
