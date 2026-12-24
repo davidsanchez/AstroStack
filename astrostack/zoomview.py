@@ -6,8 +6,6 @@ en facteur absolu ; « Ajuster » revient à l'ajustement automatique.
 """
 from __future__ import annotations
 
-from .i18n import t
-
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QScrollArea, QWidget
@@ -87,12 +85,13 @@ class ZoomScroll(QScrollArea):
 class ResultCanvas(ZoomMixin, QWidget):
     """Affiche le résultat (QPixmap pleine résolution) à l'échelle du zoom."""
 
-    def __init__(self, parent=None):
+    def __init__(self, empty_text: str, tooltip: str, parent=None):
         super().__init__(parent)
+        self._empty_text = empty_text
         self._init_zoom()
         self._pix: QPixmap | None = None
         self._cache: tuple[float, QPixmap] | None = None
-        self.setToolTip(t("Aperçu de l’empilement terminé."))
+        self.setToolTip(tooltip)
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setFixedSize(320, 200)
 
@@ -119,8 +118,8 @@ class ResultCanvas(ZoomMixin, QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(30, 30, 34))
         if self._pix is None:
-            p.setPen(QColor(150, 150, 160))
-            p.drawText(self.rect(), Qt.AlignCenter, t("Le résultat apparaîtra ici."))
+            p.setPen(QColor(165, 165, 176))
+            p.drawText(self.rect().adjusted(24, 24, -24, -24), Qt.AlignCenter | Qt.TextWordWrap, self._empty_text)
         else:
             w, h = self.width(), self.height()
             if self._cache is None or self._cache[1].width() != w or self._cache[1].height() != h:

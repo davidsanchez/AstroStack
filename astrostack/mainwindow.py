@@ -278,7 +278,7 @@ from PySide6.QtWidgets import (
 
 from .maskwidget import MaskEditor
 from .theme import DARK_QSS
-from .widgets import CollapsibleBox
+from .widgets import CollapsibleBox, EmptyState, FileList, Segmented, StatusLabel
 from .worker import StackWorker, StarWorker
 from .preview import u16_to_qimage
 from .rawio import SUPPORTED_EXTS, list_image_files, load_image_linear
@@ -305,6 +305,7 @@ class MainWindow(QMainWindow):
 
         self._lights: list[str] = []
         self._ref_idx: int | None = None  # None = image du milieu par défaut ; set par clic dans la liste
+        self._ref_error: str | None = None   # échec de lecture de la référence courante
         self._ref_cache = None  # ((chemin, date), image) — évite de re-décoder la référence RAW
         self._darks: list[str] = []
         self._flats: list[str] = []
@@ -328,15 +329,17 @@ class MainWindow(QMainWindow):
         self._stack_fg_mask_new = False                   # True : pas encore repris dans le mode étoiles
         self._last_result: np.ndarray | None = None  # image linéaire affichée dans « Résultat »
         self._zoom_views_ready = False
+        self._stacking = False    # empilement en cours
+        self._star_busy = False   # retrait des étoiles en cours
 
         central = QWidget(self)
         self.setCentralWidget(central)
-        root = QHBoxLayout(central)
+        root = QVBoxLayout(central)   # barre d'en-tête, puis panneau | aperçu
         root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(4)
 
         self.splitter = QSplitter(Qt.Horizontal)
-        root.addWidget(self.splitter)
+        root.addWidget(self.splitter, 1)
 
         # ---------- panneau de gauche (étroit, scrollable, repliable) ----------
         left = QVBoxLayout()
@@ -347,7 +350,8 @@ class MainWindow(QMainWindow):
         box_dark = CollapsibleBox(t("Darks (optionnel)"), checked=False)   # ouvertes par défaut
         box_flat = CollapsibleBox(t("Flats (optionnel)"), checked=False)  # repliées
         box_bias = CollapsibleBox(t("Bias (optionnel)"), checked=False)   # repliées
-        self.list_lights = self._make_list_row(box_img, self._lights)
+        self.list_lights = self._make_list_row(
+            box_img, self._lights, t("Aucune image. Ajoutez les poses de votre série."), height=112)
         self.list_lights.setCursor(Qt.PointingHandCursor)
         self.list_lights.setToolTip(t("Cliquez sur une image pour en faire la RÉFÉRENCE (image de base de l'alignement)."))
         self.list_lights.itemClicked.connect(self._on_light_clicked)
@@ -362,7 +366,9 @@ class MainWindow(QMainWindow):
 
         box_out = QGroupBox(t("Dossier de sortie"))
         box_out.setToolTip(t("Dossier de destination des images produites par l’empilement."))
-        lay_out = QHBoxLayout(box_out)
+        lay_box_out = QVBoxLayout(box_out)
+        lay_out = QHBoxLayout()
+        lay_box_out.addLayout(lay_out)
         self.edit_out = QLabel(self._out_dir)
         self.edit_out.setWordWrap(True)
         self.edit_out.setToolTip(self._out_dir)
@@ -375,6 +381,13 @@ class MainWindow(QMainWindow):
         btn_open_out.setToolTip(t("Ouvre le dossier de sortie dans le Finder ou l'Explorateur"))
         btn_open_out.clicked.connect(self._open_out_dir)
         lay_out.addWidget(btn_open_out)
+        self.chk_stretched = QCheckBox(t("Écrire aussi un TIFF étiré"))
+        self.chk_stretched.setToolTip(
+            t("Crée à côté du TIFF linéaire une version 16 bits étirée (gamma 1/1,5), moins lumineuse. "
+              "L'aperçu utilise le même gamma. Le TIFF linéaire reste celui à retoucher.")
+        )
+        self.chk_stretched.setChecked(True)
+        lay_box_out.addWidget(self.chk_stretched)
         left.addWidget(box_out)
 
 
@@ -385,13 +398,15 @@ class MainWindow(QMainWindow):
         lay_mask = QVBoxLayout(box_mask)
         self.lbl_ref = QLabel(t("Référence : — (ajoutez des images)"))
         self.lbl_ref.setWordWrap(True)
-        self.lbl_ref.setStyleSheet("color: #9ecbff; font-weight: 600;")
+        self.lbl_ref.setObjectName("refName")
         self.lbl_ref.setToolTip(t("Image de base utilisée pour l'alignement et l'aperçu : c'est l'image du MILIEU de la liste (modifiable en CLI avec --ref-index N)."))
-        lay_mask.addWidget(self.lbl_ref)
+        row_ref = QHBoxLayout()
+        row_ref.addWidget(self.lbl_ref, 1)
         btn_mask = QPushButton(t("Recharger"))
         btn_mask.setToolTip(t("Recharge l'image de référence (celle choisie dans la liste, ou l'image du milieu). Le masque peint est effacé."))
         btn_mask.clicked.connect(lambda: self._load_reference_preview(force=True))
-        lay_mask.addWidget(btn_mask)
+        row_ref.addWidget(btn_mask, 0, Qt.AlignTop)
+        lay_mask.addLayout(row_ref)
         row_brush = QHBoxLayout()
         row_brush.addWidget(QLabel(t("Pinceau")))
         self.slider_brush = QSlider(Qt.Horizontal)
@@ -400,6 +415,7 @@ class MainWindow(QMainWindow):
         self.slider_brush.setToolTip(t("Diamètre du pinceau en pixels de l’aperçu. La molette sur l’image le modifie aussi."))
         self.slider_brush.valueChanged.connect(lambda v: setattr(self.mask_editor, "brush_size", v))
         row_brush.addWidget(self.slider_brush, 1)
+        row_brush.addWidget(self._px_label(self.slider_brush))
         lay_mask.addLayout(row_brush)
         row_tools = QHBoxLayout()
         self.chk_erase = QCheckBox(t("Gomme"))
@@ -418,6 +434,11 @@ class MainWindow(QMainWindow):
         row_tools.addWidget(btn_clear)
 
 
+        btn_ml = QPushButton(t("Masque auto (ONNX)"))
+        btn_ml.setToolTip(t("Détecte le ciel avec un modèle ONNX (SegFormer ADE20K), téléchargé au premier usage. "
+                            "Remplace le masque peint. Nécessite onnxruntime : pip install onnxruntime"))
+        btn_ml.clicked.connect(self._ml_mask)
+        lay_mask.addWidget(btn_ml)
         row_sky = QHBoxLayout()
         self.chk_top_sky = QCheckBox(t("Dégradé ciel"))
         self.chk_top_sky.setChecked(True)
@@ -436,12 +457,49 @@ class MainWindow(QMainWindow):
         self.chk_lum_refine = QCheckBox(t("Affiner la luminance"))
         self.chk_lum_refine.setChecked(True)
         self.chk_lum_refine.setToolTip(
-            t("v0.8.11 — affine le masque ML (empilement) avec la luminosité de la référence : "
-            "pixels SOMBRES (seuil Otsu automatique) forcés en avant-plan ; grandes zones TRÈS "
-            "lumineuses (lueur d'horizon, que le modèle ONNX classe souvent « avant-plan ») basculées "
-            "en ciel. Décochez pour garder le masque ONNX seul.")
+            t("Corrige le masque auto avec la luminosité de la référence : les pixels sombres passent en "
+              "avant-plan, les grandes zones très claires (lueur d'horizon) passent en ciel. "
+              "Décochez pour garder la détection ONNX seule.")
         )
         lay_mask.addWidget(self.chk_lum_refine)
+        form_lum = QFormLayout()   # une ligne par réglage : valeurs et unités lisibles en entier
+        form_lum.setContentsMargins(20, 0, 0, 0)
+        self.spin_lum_thr = QSpinBox()
+        self.spin_lum_thr.setRange(0, 255)
+        self.spin_lum_thr.setSpecialValueText("auto")
+        self.spin_lum_thr.setValue(0)
+        self.spin_lum_thr.setToolTip(
+            t("Luminance (1 à 255) sous laquelle un pixel est classé avant-plan. "
+              "Plus haut = plus de pixels sombres en avant-plan. « auto » : seuil d'Otsu.")
+        )
+        form_lum.addRow(t("Seuil"), self.spin_lum_thr)
+        self.spin_edge_band = QSpinBox()
+        self.spin_edge_band.setRange(0, 200)
+        self.spin_edge_band.setSuffix(" px")
+        self.spin_edge_band.setValue(40)
+        self.spin_edge_band.setToolTip(
+            t("Largeur de la bande, autour du bord du masque, où le bord est recalé sur l'image en pleine "
+              "résolution : retrouve les branches fines devant un ciel clair. 0 = désactivé.")
+        )
+        form_lum.addRow(t("Bande"), self.spin_edge_band)
+        self.spin_mask_res = QSpinBox()
+        self.spin_mask_res.setRange(800, 3200)
+        self.spin_mask_res.setSingleStep(400)
+        self.spin_mask_res.setValue(2000)
+        self.spin_mask_res.setSuffix(" px")
+        self.spin_mask_res.setToolTip(
+            t("Grand côté de l'image sur laquelle le masque est calculé. Plus grand = détails plus fins, "
+              "mais plus lent. Recommandé : 2000 px.")
+        )
+        form_lum.addRow(t("Résolution"), self.spin_mask_res)
+        self.btn_lum_reset = QPushButton(t("Par défaut"))   # remet les paramètres de luminance par défaut
+        self.btn_lum_reset.setToolTip(
+            t("Remet l'affinage par la luminance à ses valeurs d'origine : "
+              "activé, seuil auto, bande 40 px, résolution 2000 px.")
+        )
+        self.btn_lum_reset.clicked.connect(self._reset_lum_params)
+        form_lum.addRow(self.btn_lum_reset)
+        lay_mask.addLayout(form_lum)
         # marge de recalage autour de l'avant-plan, UNIQUEMENT pour l'empilement
         # (pas affichée, pas exportée, pas utilisée par la PL). Augmenter pour les fantômes d'arbres.
         row_grow = QHBoxLayout()
@@ -449,8 +507,8 @@ class MainWindow(QMainWindow):
         row_grow.addWidget(QLabel(t("Marge empilement (px)")))
         self.spin_stack_grow = QSpinBox()
         self.spin_stack_grow.setRange(0, 100)
-        self.spin_stack_grow.setValue(20)
-        self.spin_stack_grow.setMaximumWidth(56)
+        self.spin_stack_grow.setValue(2)
+        self.spin_stack_grow.setMaximumWidth(64)
         self.spin_stack_grow.setToolTip(
             t("Élargit l'avant-plan de N px pour le SEUL empilement : le ciel n'est pas recalé "
             "sur les bords des arbres et des objets fixes (fantômes). Ne change pas le masque "
@@ -459,67 +517,6 @@ class MainWindow(QMainWindow):
         row_grow.addWidget(self.spin_stack_grow)
         row_grow.addStretch(1)
         lay_mask.addLayout(row_grow)
-        self.chk_stretched = QCheckBox(t("Écrire aussi un TIFF étiré"))
-        self.chk_stretched.setToolTip(
-            t("Crée à côté du TIFF linéaire une version 16 bits étirée (gamma 1/1,5), moins lumineuse. "
-              "L'aperçu utilise le même gamma. Le TIFF linéaire reste celui à retoucher.")
-        )
-        self.chk_stretched.setChecked(True)
-        lay_mask.addWidget(self.chk_stretched)
-        row_lum = QHBoxLayout()  # UNE seule ligne compacte (3 petits spins) pour ne pas faire grossir le panneau
-        row_lum.setContentsMargins(0, 0, 0, 0)  # pas de marge -> tient dans 340 px sans barre horizontale
-        row_lum.setSpacing(2)
-        row_lum.addWidget(QLabel(t("Seuil")))
-        self.spin_lum_thr = QSpinBox()
-        self.spin_lum_thr.setRange(0, 255)
-        self.spin_lum_thr.setValue(0)
-        self.spin_lum_thr.setMaximumWidth(46)
-        self.spin_lum_thr.setToolTip(
-            t("v0.8.14 — seuil de luminance 0..255 pour l'affinage du masque ML (0 = auto, seuil d'Otsu). "
-            "Plus haut = plus de pixels sombres classés avant-plan.")
-        )
-        row_lum.addWidget(self.spin_lum_thr)
-        row_lum.addWidget(QLabel(t("Bande")))
-        self.spin_edge_band = QSpinBox()
-        self.spin_edge_band.setRange(0, 200)
-        self.spin_edge_band.setValue(40)
-        self.spin_edge_band.setMaximumWidth(46)
-        self.spin_edge_band.setToolTip(
-            t("v0.8.14 — largeur en px de la bande autour du bord du masque ONNX où le bord est RECALÉ "
-            "sur la luminance pleine résolution (détecte les fines branches sombres sur ciel lumineux). "
-            "0 = désactivé.")
-        )
-        row_lum.addWidget(self.spin_edge_band)
-        row_lum.addWidget(QLabel(t("Rés.")))
-        self.spin_mask_res = QSpinBox()
-        self.spin_mask_res.setRange(800, 3200)
-        self.spin_mask_res.setSingleStep(400)
-        self.spin_mask_res.setValue(2000)
-        self.spin_mask_res.setMaximumWidth(62)
-        self.spin_mask_res.setSuffix(" px")
-        self.spin_mask_res.setToolTip(
-            t("v0.8.14 — grand côté (px) de l'image de travail pour le calcul du masque ML : "
-            "plus grand = détails plus fins, mais plus lent. 2000 px recommandé (1200 avant).")
-        )
-        row_lum.addWidget(self.spin_mask_res)
-        self.btn_lum_reset = QPushButton(t("Par défaut"))   # remet les paramètres de luminance par défaut
-        self.btn_lum_reset.setToolTip(
-            t("v0.8.18 — remet les paramètres de luminance aux valeurs par défaut : "
-            "« Affiner la luminance » cochée, Seuil 0 (auto), Bande 40 px, Rés. 2000 px.")
-        )
-        self.btn_lum_reset.clicked.connect(self._reset_lum_params)
-        lay_mask.addLayout(row_lum)
-        # « Masque auto » et « Par défaut » sur la même ligne
-        row_auto = QHBoxLayout()
-        row_auto.setContentsMargins(0, 0, 0, 0)
-        row_auto.setSpacing(4)
-        btn_ml = QPushButton(t("Masque auto (ONNX)"))
-        btn_ml.setToolTip(t("Segmente le ciel avec un modèle ONNX (segformer ADE20K), téléchargeable automatiquement. "
-                         "Installez onnxruntime : pip install onnxruntime"))
-        btn_ml.clicked.connect(self._ml_mask)
-        row_auto.addWidget(btn_ml, 1)
-        row_auto.addWidget(self.btn_lum_reset)
-        lay_mask.addLayout(row_auto)
 
         def _layout_widgets(lay):
             out = []
@@ -531,11 +528,13 @@ class MainWindow(QMainWindow):
                     out += _layout_widgets(it.layout())
             return out
         # réglages avancés du masque, visibles seulement en mode expert
-        self._expert_mask = ([self.chk_lum_refine, self.btn_lum_reset] + _layout_widgets(row_lum))
+        self._expert_mask = ([self.chk_lum_refine, self.btn_lum_reset] + _layout_widgets(form_lum))
+        self._mask_tools = [self.slider_brush, self.chk_erase, btn_inv, btn_clear, btn_ml]
+        self._btn_ref_reload = btn_mask
         left.addWidget(box_mask)
 
 
-        box_opt = CollapsibleBox(t("Stacking Options"), checked=True)   # repliable comme Darks/Flats/Bias
+        box_opt = CollapsibleBox(t("Options d'empilement"), checked=True)   # repliable comme Darks/Flats/Bias
         form = QFormLayout()
         self.combo_mode = QComboBox()
         self.combo_mode.setMinimumWidth(0)
@@ -661,9 +660,8 @@ class MainWindow(QMainWindow):
         self.spin_lp_feather.setMaximumWidth(70)
         self.spin_lp_feather.setSuffix(" px")
         self.spin_lp_feather.setToolTip(
-            t("v0.8.15 — sigma (px) du lissage de la transition au bord du masque en correction PL "
-            "(anti-halo autour de l'avant-plan, ex. la balle). « auto » (défaut) = min(h,l)/96 ; "
-            "0 = masque dur. CLI : --lp-feather.")
+            t("Douceur de la transition entre ciel corrigé et avant-plan, pour éviter un halo. "
+              "« auto » : adaptée à la taille de l'image. 0 = bord net.")
         )
         row_lp3.addWidget(self.spin_lp_feather)
         lay_lp.addLayout(row_lp3)
@@ -686,6 +684,7 @@ class MainWindow(QMainWindow):
         btn_reset_pl.clicked.connect(lambda: self.mask_editor.clear_fit_mask())
         row_fit.addWidget(btn_reset_pl)
         lay_lp.addLayout(row_fit)
+        self._mask_tools += [self.chk_fit, btn_reset_pl]
         row_lp4 = QHBoxLayout()
         row_lp4.setContentsMargins(0, 0, 0, 0)
         row_lp4.addWidget(QLabel(t("Cible")))
@@ -708,10 +707,8 @@ class MainWindow(QMainWindow):
         self.btn_lp_redo = QPushButton(t("Réappliquer PL"))
         self.btn_lp_redo.setEnabled(False)
         self.btn_lp_redo.setToolTip(
-            t("v0.8.4 : réapplique la correction de la pollution lumineuse avec les réglages "
-            "actuels (force / fondu) sur le DERNIER empilement terminé, "
-            "sans refaire l'alignement ni l'empilement — sauve un nouveau TIFF. "
-            "La base non corrigée est conservée : on peut donc changer les réglages et réappliquer.")
+            t("Recalcule la correction avec les réglages actuels sur le dernier empilement, sans le refaire, "
+              "et enregistre un nouveau TIFF. Disponible après un empilement.")
         )
         self.btn_lp_redo.clicked.connect(self._redo_lp)
         lay_lp.addWidget(self.btn_lp_redo)
@@ -719,33 +716,43 @@ class MainWindow(QMainWindow):
         left.addWidget(box_lp)
 
 
+        # ---------- pied du panneau : toujours visible, quel que soit le défilement ----------
+        footer = QVBoxLayout()
+        footer.setContentsMargins(4, 8, 4, 4)
+        footer.setSpacing(5)
+        row_speed = QHBoxLayout()
+        row_speed.addWidget(QLabel(t("Calcul")))
+        row_speed.addStretch(1)
+        seg_speed = Segmented(t("Précis"), t("Rapide"))   # Précis (défaut) = résultat de référence
+        self.btn_speed = seg_speed.right
+        for b in (seg_speed.left, seg_speed.right):
+            b.setToolTip(
+                t("Précis : résultat de référence.\n"
+                "Rapide : RAW décodés à demi-taille si résolution ≤ 50 %, poses non recalculées en "
+                "sigma clipping, calcul allégé. Peut légèrement dégrader la qualité.")
+            )
+        self.btn_speed.toggled.connect(self._set_speed_mode)
+        row_speed.addWidget(seg_speed)
+        footer.addLayout(row_speed)
         row_run = QHBoxLayout()
-        self.btn_run = QPushButton(t("▶ Lancer"))
+        self.btn_run = QPushButton(t("Lancer l'empilement"))
+        self.btn_run.setObjectName("primary")
         self.btn_run.setToolTip(t("Calibrer, aligner et empiler les lights avec les réglages actuels."))
-        self.btn_run.setStyleSheet("font-weight: bold; padding: 6px; background-color: #2f5d8a; border-color: #4a90d9;")
         self.btn_run.clicked.connect(self._run)
         row_run.addWidget(self.btn_run, 1)
-        # qualité : Précis (défaut, résultat inchangé) ou Rapide (accélérations, visible en simple et expert)
-        self.btn_speed = QPushButton(t("Précis"))
-        self.btn_speed.setCheckable(True)
-        self.btn_speed.setMinimumWidth(0)
-        self.btn_speed.setToolTip(
-            t("Précis : résultat de référence.\n"
-            "Rapide : RAW décodés à demi-taille si résolution ≤ 50 %, poses non recalculées en "
-            "sigma clipping, calcul allégé. Peut légèrement dégrader la qualité.")
-        )
-        self.btn_speed.toggled.connect(self._set_speed_mode)
-        row_run.addWidget(self.btn_speed)
-        self.btn_stop = QPushButton(t("⏹ Arrêter"))
+        self.btn_stop = QPushButton(t("Arrêter"))
+        self.btn_stop.setObjectName("danger")
         self.btn_stop.setEnabled(False)
         self.btn_stop.setToolTip(t("Annuler l'empilement en cours"))
         self.btn_stop.clicked.connect(self._on_stop)
         row_run.addWidget(self.btn_stop)
-        left.addLayout(row_run)
+        footer.addLayout(row_run)
 
         self.progress = QProgressBar()
         self.progress.setToolTip(t("Avancement de l’étape de traitement en cours."))
-        left.addWidget(self.progress)
+        footer.addWidget(self.progress)
+        self.lbl_status = StatusLabel()
+        footer.addWidget(self.lbl_status)
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -755,8 +762,8 @@ class MainWindow(QMainWindow):
         self.log.setMaximumHeight(80)
         self.log.setLineWrapMode(QPlainTextEdit.WidgetWidth)          # le log revient à la ligne -> aucune barre horizontale
         self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # aucune barre de scroll horizontale en bas du panneau
-        left.addWidget(self.log)
-        left.addStretch(1)   # l'espace libre va ici, pas aux listes d'images (log masqué en mode simple)
+        footer.addWidget(self.log)
+        left.addStretch(1)   # l'espace libre va ici, pas aux listes d'images
 
         panel = QWidget()
         panel.setLayout(left)
@@ -764,8 +771,6 @@ class MainWindow(QMainWindow):
         self.panel_scroll.setWidgetResizable(True)   # le contenu ne se compresse plus (défilement si trop haut)
         self.panel_scroll.setFrameShape(QFrame.NoFrame)
         self.panel_scroll.setWidget(panel)
-        self.panel_scroll.setMinimumWidth(360)   # panneau étroit (splitter ~256 px), comme avant
-        self.panel_scroll.setMaximumWidth(360)
         self.panel_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # le contenu tient dans la largeur allouée
         self.panel_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)     # seule la barre VERTICALE reste possible (défilement haut/bas)
         # AUCUNE barre HORIZONTALE visible dans le panneau gauche, quoi qu'il arrive :
@@ -778,53 +783,82 @@ class MainWindow(QMainWindow):
             _w.horizontalScrollBar().setVisible(False)
         self.panel_scroll.setStyleSheet(
             "QScrollArea { border: none; background: transparent; }"
-            "QScrollBar:horizontal { height: 0px; }"  # même "shown", une barre horizontale fait 0 px de haut -> invisible
+            "QScrollArea QScrollBar:horizontal { height: 0px; }"  # même "shown", une barre horizontale fait 0 px de haut -> invisible
         )
-        # déplier/replier une box ajuste la hauteur de la fenêtre (anti-compression)
-        for b in (box_img, box_dark, box_flat, box_bias, box_opt, box_lp):
-            b.chk.toggled.connect(self._on_box_toggled)
-
         # éléments masqués en mode simple (les valeurs restent celles de l'interface)
-        self._expert_only = [box_flat, box_bias, box_opt, box_lp, self.log]  # barre de progression visible en mode simple
+        # (barre de progression et état restent visibles en mode simple)
+        self._expert_only = [box_flat, box_bias, box_opt, box_lp, self.log]
+        self._file_boxes = [(box_img, self._lights), (box_dark, self._darks),
+                            (box_flat, self._flats), (box_bias, self._biases)]
+        self.stack_panel = self._with_footer(self.panel_scroll, footer)
         self.star_panel = self._build_star_panel()
         self.left_stack = QStackedWidget()
-        self.left_stack.addWidget(self.panel_scroll)   # index 0 : mode normal
+        self.left_stack.addWidget(self.stack_panel)   # index 0 : mode normal
         self.left_stack.addWidget(self.star_panel)     # index 1 : mode étoiles
         self.left_stack.setMinimumWidth(360)
         self.left_stack.setMaximumWidth(360)
         # ---------- zone droite ----------
         right = QVBoxLayout()
-        topbar = QHBoxLayout()
-        self.btn_toggle = QPushButton("<<")
+        right.setContentsMargins(4, 4, 4, 4)
+        # en-tête : ce qu'on fait (espace de travail), niveau de détail, session
+        header = QHBoxLayout()
+        header.setContentsMargins(4, 2, 4, 2)
+        self.btn_toggle = QPushButton()
         self.btn_toggle.setCheckable(True)
         self.btn_toggle.setChecked(True)
+        self.btn_toggle.setText(t("Masquer le panneau"))
         self.btn_toggle.setToolTip(t("Afficher / masquer le panneau de contrôle"))
         self.btn_toggle.toggled.connect(self._toggle_panel)
-        topbar.addWidget(self.btn_toggle)
-        topbar.addStretch(1)
-        right.addLayout(topbar)
-
-        # barre de zoom : agit sur l'onglet affiché (Référence ou Résultat)
-        zoom_bar = QHBoxLayout()
-        zoom_bar.addStretch(1)
-        btn_zm = QPushButton("−")
-        btn_zp = QPushButton("+")
+        seg_star = Segmented(t("Empilement"), t("Mode étoiles"))
+        self.btn_star = seg_star.right
+        seg_star.left.setToolTip(t("Calibrer, aligner et empiler une série d'images."))
+        self.btn_star.setToolTip(t("Mode étoiles : supprime les étoiles de l'empilement ou d'une autre image."))
+        self.btn_star.toggled.connect(self._set_star_mode)
+        seg_expert = Segmented(t("Simple"), t("Expert"))
+        self.btn_expert = seg_expert.right
+        seg_expert.left.setToolTip(t("L'essentiel : images, darks, dossier de sortie, masque et lancement."))
+        self.btn_expert.setToolTip(t("Tous les réglages et le journal de traitement."))
+        self.btn_expert.toggled.connect(self._set_expert_mode)
         self.btn_reset = QPushButton(t("Réinitialiser"))
-        btn_zfit = QPushButton(t("Ajuster"))
-        btn_z100 = QPushButton("100 %")
-        for b in (btn_zm, btn_zp):
-            b.setFixedWidth(34)
-        btn_zm.setToolTip(t("Dézoomer (Ctrl + molette)"))
-        btn_zp.setToolTip(t("Zoomer (Ctrl + molette)"))
         self.btn_reset.setToolTip(
             t("Retire les images, masques et aperçus, puis remet les paramètres de traitement et de pollution "
               "lumineuse par défaut. Le dossier de sortie et les fichiers exportés sont conservés.")
         )
         self.btn_reset.clicked.connect(self._reset_workspace)
+        # bascule de langue (FR / EN) : visible en mode simple et expert ; effet au prochain lancement
+        self.btn_lang = QPushButton("English" if language() == "fr" else "Français")
+        self.btn_lang.setToolTip("Switch language / Changer de langue (takes effect at next start / au prochain lancement)")
+        self.btn_lang.clicked.connect(self._toggle_language)
+        header.addWidget(seg_star)
+        header.addSpacing(8)
+        header.addWidget(seg_expert)
+        header.addSpacing(8)
+        header.addWidget(self.btn_toggle)
+        header.addStretch(1)
+        header.addWidget(self.btn_reset)
+        header.addWidget(self.btn_lang)
+        root.insertLayout(0, header)
+
+        # barre de zoom : agit sur l'onglet affiché (Référence ou Résultat)
+        zoom_w = QWidget()
+        zoom_w.setObjectName("zoomBar")
+        zoom_bar = QHBoxLayout(zoom_w)
+        zoom_bar.setContentsMargins(0, 0, 0, 3)
+        zoom_bar.setSpacing(4)
+        btn_zm = QPushButton("−")
+        btn_zp = QPushButton("+")
+        btn_zfit = QPushButton(t("Ajuster"))
+        btn_z100 = QPushButton("100 %")
+        btn_zfit.setCheckable(True)   # allumé tant que l'aperçu est ajusté à la fenêtre
+        self.btn_zfit = btn_zfit
+        for b in (btn_zm, btn_zp):
+            b.setFixedWidth(28)
+        btn_zm.setToolTip(t("Dézoomer (Ctrl + molette)"))
+        btn_zp.setToolTip(t("Zoomer (Ctrl + molette)"))
         btn_zfit.setToolTip(t("Ajuster à la fenêtre et centrer"))
         btn_z100.setToolTip(t("Taille réelle (100 %)"))
         self.lbl_zoom = QLabel("")
-        self.lbl_zoom.setMinimumWidth(90)
+        self.lbl_zoom.setMinimumWidth(48)
         self.lbl_zoom.setAlignment(Qt.AlignCenter)
         self.lbl_zoom.setToolTip(t("Niveau de zoom de l’aperçu actuellement affiché."))
         btn_zm.clicked.connect(lambda: self._zoom_current(1.0 / ZOOM_STEP))
@@ -833,27 +867,7 @@ class MainWindow(QMainWindow):
         btn_z100.clicked.connect(lambda: (self._zoom_view().zoom_100(), self._update_zoom_label()))
         for w_ in (btn_zm, self.lbl_zoom, btn_zp, btn_zfit, btn_z100):
             zoom_bar.addWidget(w_)
-        # mode simple / expert (ON = expert : tout est visible)
-        self.btn_expert = QPushButton()
-        self.btn_expert.setCheckable(True)
-        self.btn_expert.setToolTip(
-            t("Mode expert ON : toutes les options. OFF (simple) : Images, Darks, dossier de sortie, "
-            "Masque, Lancer / Arrêter."))
-        self.btn_expert.toggled.connect(self._set_expert_mode)
-        zoom_bar.addSpacing(12)
-        zoom_bar.addWidget(self.btn_expert)
-        self.btn_star = QPushButton(t("Mode étoiles : OFF"))
-        self.btn_star.setCheckable(True)
-        self.btn_star.setToolTip(t("Mode étoiles : supprime les étoiles de l'empilement ou d'une autre image."))
-        self.btn_star.toggled.connect(self._set_star_mode)
-        zoom_bar.addWidget(self.btn_star)
-        zoom_bar.addWidget(self.btn_reset)
-        # bascule de langue (FR / EN) : visible en mode simple et expert ; effet au prochain lancement
-        self.btn_lang = QPushButton("English" if language() == "fr" else "Français")
-        self.btn_lang.setToolTip("Switch language / Changer de langue (takes effect at next start / au prochain lancement)")
-        self.btn_lang.clicked.connect(self._toggle_language)
-        zoom_bar.addWidget(self.btn_lang)
-        right.addLayout(zoom_bar)
+        self._zoom_btns = [btn_zm, btn_zp, btn_zfit, btn_z100]
         try:
             expert0 = bool(SETTINGS.value("expert_mode", False, type=bool))
         except Exception:
@@ -868,14 +882,29 @@ class MainWindow(QMainWindow):
         self._set_speed_mode(fast0)
 
         self.tabs = QTabWidget()
+        self.tabs.setCornerWidget(zoom_w, Qt.TopRightCorner)   # le zoom agit sur l'aperçu : il est avec lui
         self.mask_editor = MaskEditor()
         self.mask_scroll = ZoomScroll()
         self.mask_scroll.setWidget(self.mask_editor)
         self.mask_editor.installEventFilter(self)          # molette = pinceau ; Ctrl+molette = zoom
         self.mask_scroll.viewport().installEventFilter(self)
-        self.tabs.addTab(self.mask_scroll, t("Référence"))
+        key = QKeySequence("Ctrl+O").toString(QKeySequence.NativeText)
+        self._ref_empty_texts = (
+            t("Ajoutez votre série de poses"),
+            t("RAW, TIFF ou PNG. L'image du milieu servira de référence : c'est sur elle que vous peindrez "
+              "l'avant-plan à garder fixe. Raccourci : {k}").format(k=key),
+        )
+        self.ref_empty = EmptyState(*self._ref_empty_texts, t("Ajouter des images…"),
+                                    lambda: self._add_files(self._lights, self.list_lights))
+        self.ref_stack = QStackedWidget()
+        self.ref_stack.addWidget(self.ref_empty)
+        self.ref_stack.addWidget(self.mask_scroll)
+        self.mask_editor.image_changed.connect(self._refresh_actions)
+        self.tabs.addTab(self.ref_stack, t("Référence"))
         self.tabs.setTabToolTip(0, t("Image de référence : peignez ici les éléments fixes de l’avant-plan."))
-        self.result_canvas = ResultCanvas()
+        self.result_canvas = ResultCanvas(
+            t("Aucun résultat pour l'instant. L'image empilée s'affichera ici."),
+            t("Aperçu de l’empilement terminé."))
         self.result_scroll = ZoomScroll()
         self.result_scroll.setWidget(self.result_canvas)
         self.result_canvas.installEventFilter(self)
@@ -884,7 +913,9 @@ class MainWindow(QMainWindow):
         self.result_stack.addWidget(self.result_scroll)      # page 0 : résultat de l'empilement
         self.tabs.addTab(self.result_stack, t("Résultat"))   # page 1 (mode étoiles) ajoutée ci-dessous
         self.tabs.setTabToolTip(1, t("Aperçu de l’image empilée ; utilisez les commandes de zoom pour l’inspecter."))
-        self.starless_canvas = ResultCanvas()
+        self.starless_canvas = ResultCanvas(
+            t("Aucune image sans étoiles. Passez en mode étoiles, puis « Retirer les étoiles »."),
+            t("Aperçu de l'image sans étoiles."))
         self.starless_scroll = ZoomScroll()
         self.starless_scroll.setWidget(self.starless_canvas)
         self.starless_canvas.installEventFilter(self)
@@ -936,6 +967,10 @@ class MainWindow(QMainWindow):
         sc_help.setContext(Qt.WindowShortcut)
         sc_help.activated.connect(self._show_shortcuts)
 
+        central.setFocusPolicy(Qt.ClickFocus)   # pas de bouton entouré au démarrage
+        central.setFocus()
+        self._refresh_actions()
+        self._status_ready()
         self._log(t("Prêt. Ajoutez des lights (RAW CR2/DNG/…) — l'aperçu de la référence (image du milieu) se charge automatiquement."))
 
     # ---------- persistance ----------
@@ -947,27 +982,14 @@ class MainWindow(QMainWindow):
 
     def _toggle_panel(self, checked: bool) -> None:
         self.left_stack.setVisible(checked)
-        self.btn_toggle.setText("<<" if checked else ">>")
-
-    def _on_box_toggled(self, _checked: bool) -> None:
-        """v0.8.2 — Déplier / replier une box ajuste la HAUTEUR de la fenêtre pour que le
-        panneau gauche affiche tout son contenu (les boîtes ne sont plus compressées) ;
-        si ça ne tient pas à l'écran, la barre de défilement verticale prend le relais."""
-        panel = self.panel_scroll.widget()
-        if panel is None:
-            return
-        QApplication.processEvents()
-        need = panel.sizeHint().height() + 24   # marges du layout + cadre
-        screen = QApplication.primaryScreen().availableGeometry()
-        target = max(self.minimumHeight(), min(need, screen.height() - 40))
-        if abs(target - self.height()) > 4:
-            self.resize(self.width(), target)
+        self.btn_toggle.setText(t("Masquer le panneau") if checked else t("Afficher le panneau"))
 
     # ---------- listes de fichiers (✕ par item, ajout fichiers/dossier séparé) ----------
-    def _make_list_row(self, box: CollapsibleBox, backing: list[str]) -> QListWidget:
-        lst = QListWidget()
-        lst.setMinimumHeight(48)   # anti-compression
-        lst.setMaximumHeight(60)
+    def _make_list_row(self, box: CollapsibleBox, backing: list[str],
+                       empty_text: str | None = None, height: int = 60) -> QListWidget:
+        lst = FileList(empty_text or t("Aucun fichier."))
+        lst.setMinimumHeight(min(height, 80))   # anti-compression
+        lst.setMaximumHeight(height)
         lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # pas de barre horizontale dans le panneau
         lst.setTextElideMode(Qt.ElideMiddle)                      # noms de fichiers longs tronqués avec « … »
         box.addWidget(lst)
@@ -981,12 +1003,15 @@ class MainWindow(QMainWindow):
         row.addWidget(btn_files)
         row.addWidget(btn_clear)
         box.addLayout(row)
+        lst.clear_button = btn_clear   # actif seulement si la liste contient des fichiers
         return lst
 
     def _add_item(self, lst: QListWidget, backing: list[str], path: str) -> None:
         item = QListWidgetItem()
         item.setData(Qt.UserRole, path)
         w = QWidget()
+        w.setObjectName("fileRow")
+        w.setToolTip(path)
         h = QHBoxLayout(w)
         h.setContentsMargins(2, 0, 2, 0)
         h.setSpacing(4)
@@ -1018,6 +1043,9 @@ class MainWindow(QMainWindow):
         self._on_lists_changed()
 
     def _add_files(self, backing: list[str], lst: QListWidget) -> None:
+        if self._stacking:   # le pipeline lit ces listes pendant l'empilement
+            self._status(t("Liste verrouillée pendant l'empilement."))
+            return
         # Dialogue NATIF (navigation garantie) : sous macOS, le panneau affiche les
         # vignettes des images comme le Finder en mode icônes / colonnes.
         files, _sel = QFileDialog.getOpenFileNames(
@@ -1052,6 +1080,9 @@ class MainWindow(QMainWindow):
         self._on_lists_changed()
 
     def _add_dir(self, backing: list[str], lst: QListWidget) -> None:
+        if self._stacking:   # le pipeline lit ces listes pendant l'empilement
+            self._status(t("Liste verrouillée pendant l'empilement."))
+            return
         d = QFileDialog.getExistingDirectory(self, t("Choisir un dossier d'images"), self._last_dir)
         if not d:
             return
@@ -1071,6 +1102,10 @@ class MainWindow(QMainWindow):
         else:
             self._ref_idx = None
             self._set_ref_label(None)
+            if not self.mask_editor.has_image():
+                self.ref_empty.set_text(*self._ref_empty_texts)   # l'erreur éventuelle ne concerne plus rien
+        self._refresh_actions()
+        self._status_ready()
 
     def _load_ref_linear(self, path: str):
         """Image de référence décodée, mise en cache tant que le fichier ne change pas."""
@@ -1112,6 +1147,8 @@ class MainWindow(QMainWindow):
         row = self.list_lights.row(item)
         if not (0 <= row < len(self._lights)):
             return
+        if row == self._ref_index() and self.mask_editor.has_image():
+            return   # déjà la référence : ne pas effacer le masque peint
         self._ref_idx = row
         idx = self._ref_index()
         self._log(
@@ -1140,7 +1177,16 @@ class MainWindow(QMainWindow):
             img = self._load_ref_linear(self._lights[idx]).astype("float32")
         except Exception as exc:
             self._log(t("ERREUR lecture référence : {exc}").format(exc=exc))
+            name = os.path.basename(self._lights[idx])
+            self.mask_editor.clear_image()   # ne pas laisser l'aperçu d'une autre image
+            self.ref_empty.set_text(
+                t("Impossible de lire {name}").format(name=name),
+                t("Choisissez une autre référence dans la liste, ou retirez ce fichier.") + f"\n{exc}")
+            self.tabs.setCurrentIndex(0)
+            self._ref_error = t("Impossible de lire {name}").format(name=name)
+            self._status_ready()
             return
+        self._ref_error = None
         h, w = img.shape[:2]
         # L'aperçu de la référence TIENT DANS LA FENÊTRE : on le réduit pour entrer dans
         # la zone visible (plafond 1200 px) ; la barre de déroulement intervient si la
@@ -1153,6 +1199,7 @@ class MainWindow(QMainWindow):
             img = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
         self.mask_editor.set_image(u16_to_qimage(img))
         self.tabs.setCurrentIndex(0)
+        self._status_ready()
         self._log(t("Peignez l'AVANT-PLAN (sol, arbres…) : il restera fixe. Le ciel non peint sera aligné."))
 
     def _browse_out(self):
@@ -1191,7 +1238,6 @@ class MainWindow(QMainWindow):
     def _set_speed_mode(self, fast: bool) -> None:
         """Précis (OFF, défaut) / Rapide (ON) ; le choix est mémorisé."""
         fast = bool(fast)
-        self.btn_speed.setText(t("Rapide") if fast else t("Précis"))
         try:
             SETTINGS.setValue("fast_mode", fast)
         except Exception:
@@ -1201,12 +1247,8 @@ class MainWindow(QMainWindow):
         """Mode expert (ON) : toutes les sections. Mode simple (OFF) : les sections de
         _expert_only sont masquées ; le choix est mémorisé."""
         on = bool(on)
-        for w_ in self._expert_only + self._expert_mask:
+        for w_ in self._expert_only + self._expert_mask + self._expert_star:
             w_.setVisible(on)
-        self.btn_expert.blockSignals(True)
-        self.btn_expert.setChecked(on)
-        self.btn_expert.blockSignals(False)
-        self.btn_expert.setText(t("Mode expert : ON") if on else t("Mode expert : OFF"))
         try:
             SETTINGS.setValue("expert_mode", on)
         except Exception:
@@ -1221,7 +1263,15 @@ class MainWindow(QMainWindow):
         self.star_editor.installEventFilter(self)
         self.star_mask_scroll.viewport().installEventFilter(self)
         self.star_mask_scroll.resized.connect(self._update_zoom_label)
-        self.result_stack.addWidget(self.star_mask_scroll)   # page 1 : mode étoiles
+        self.star_empty = EmptyState(
+            t("Choisissez l'image dont retirer les étoiles"),
+            t("Lancez d'abord un empilement, ou ouvrez une image TIFF, PNG ou JPEG déjà étirée."),
+            t("Choisir une image…"), self._pick_star_file)
+        self.star_stack = QStackedWidget()
+        self.star_stack.addWidget(self.star_empty)
+        self.star_stack.addWidget(self.star_mask_scroll)
+        self.star_editor.image_changed.connect(self._refresh_actions)
+        self.result_stack.addWidget(self.star_stack)   # page 1 : mode étoiles
 
     def _build_star_mask_box(self) -> QGroupBox:
         box = QGroupBox(t("Masque ciel"))
@@ -1229,6 +1279,7 @@ class MainWindow(QMainWindow):
         note = QLabel(t("Peignez l'avant-plan en rouge : il ne sera jamais modifié. "
                         "Les étoiles ne sont retirées que sur le ciel non peint."))
         note.setWordWrap(True)
+        note.setObjectName("hint")
         lay.addWidget(note)
 
         row_b = QHBoxLayout()
@@ -1238,6 +1289,7 @@ class MainWindow(QMainWindow):
         self.slider_star_brush.setValue(40)
         self.slider_star_brush.valueChanged.connect(lambda v: setattr(self.star_editor, "brush_size", v))
         row_b.addWidget(self.slider_star_brush, 1)
+        row_b.addWidget(self._px_label(self.slider_star_brush))
         lay.addLayout(row_b)
 
         row_t = QHBoxLayout()
@@ -1283,34 +1335,38 @@ class MainWindow(QMainWindow):
         self.chk_star_lum.setChecked(True)
         lay.addWidget(self.chk_star_lum)
 
-        row_lum = QHBoxLayout()
-        row_lum.setContentsMargins(0, 0, 0, 0)
-        row_lum.setSpacing(2)
-        row_lum.addWidget(QLabel(t("Seuil")))
+        form_lum = QFormLayout()
+        form_lum.setContentsMargins(20, 0, 0, 0)
         self.spin_star_thr = QSpinBox()
         self.spin_star_thr.setRange(0, 255)
+        self.spin_star_thr.setSpecialValueText("auto")
         self.spin_star_thr.setValue(0)
-        self.spin_star_thr.setMaximumWidth(52)
-        row_lum.addWidget(self.spin_star_thr)
-        row_lum.addWidget(QLabel(t("Bande")))
+        form_lum.addRow(t("Seuil"), self.spin_star_thr)
         self.spin_star_band = QSpinBox()
         self.spin_star_band.setRange(0, 200)
+        self.spin_star_band.setSuffix(" px")
         self.spin_star_band.setValue(40)
-        self.spin_star_band.setMaximumWidth(52)
-        row_lum.addWidget(self.spin_star_band)
-        row_lum.addWidget(QLabel(t("Rés.")))
+        form_lum.addRow(t("Bande"), self.spin_star_band)
         self.spin_star_res = QSpinBox()
         self.spin_star_res.setRange(800, 3200)
         self.spin_star_res.setSingleStep(400)
         self.spin_star_res.setValue(2000)
         self.spin_star_res.setSuffix(" px")
-        self.spin_star_res.setMaximumWidth(72)
-        row_lum.addWidget(self.spin_star_res)
-        lay.addLayout(row_lum)
+        form_lum.addRow(t("Résolution"), self.spin_star_res)
+        for mine, ref in ((self.chk_star_top, self.chk_top_sky), (self.spin_star_boost, self.spin_top_boost),
+                          (self.chk_star_lum, self.chk_lum_refine), (self.spin_star_thr, self.spin_lum_thr),
+                          (self.spin_star_band, self.spin_edge_band), (self.spin_star_res, self.spin_mask_res)):
+            mine.setToolTip(ref.toolTip())   # mêmes réglages que le masque d'avant-plan
 
         btn_def = QPushButton(t("Par défaut"))
         btn_def.clicked.connect(self._reset_star_mask_params)
-        lay.addWidget(btn_def)
+        form_lum.addRow(btn_def)
+        lay.addLayout(form_lum)
+        # comme pour l'empilement : l'affinage par la luminance est réservé au mode expert
+        self._expert_star = [self.chk_star_lum, btn_def]
+        for sp in (self.spin_star_thr, self.spin_star_band, self.spin_star_res):
+            self._expert_star += [form_lum.labelForField(sp), sp]
+        self._star_mask_tools = [self.slider_star_brush, self.chk_star_erase, btn_inv, btn_clr, btn_ml, btn_rl]
         return box
 
     def _reset_star_mask_params(self) -> None:
@@ -1397,47 +1453,129 @@ class MainWindow(QMainWindow):
         form.addRow(t("Marge autour"), self.spin_star_grow)
         lay.addWidget(box_par)
 
+        lay.addStretch(1)
+        footer = QVBoxLayout()   # toujours visible, comme pour l'empilement
+        footer.setContentsMargins(4, 8, 4, 4)
+        footer.setSpacing(5)
         row_btn = QHBoxLayout()
-        self.btn_star_run = QPushButton(t("▶ Retirer les étoiles"))
-        self.btn_star_run.setStyleSheet("font-weight: bold; padding: 6px; background-color: #2f5d8a; border-color: #4a90d9;")
+        self.btn_star_run = QPushButton(t("Retirer les étoiles"))
+        self.btn_star_run.setObjectName("primary")
         self.btn_star_run.clicked.connect(self._run_star)
         row_btn.addWidget(self.btn_star_run, 1)
-        self.btn_star_stop = QPushButton(t("⏹ Arrêter"))
+        self.btn_star_stop = QPushButton(t("Arrêter"))
+        self.btn_star_stop.setObjectName("danger")
         self.btn_star_stop.setEnabled(False)
         self.btn_star_stop.clicked.connect(self._stop_star)
         row_btn.addWidget(self.btn_star_stop)
-        lay.addLayout(row_btn)
+        footer.addLayout(row_btn)
 
         self.star_progress = QProgressBar()
         self.star_progress.setRange(0, 1)
         self.star_progress.setValue(0)
-        lay.addWidget(self.star_progress)
+        footer.addWidget(self.star_progress)
+        self.lbl_star_status = StatusLabel()
+        footer.addWidget(self.lbl_star_status)
 
         self.star_log = QPlainTextEdit()
         self.star_log.setReadOnly(True)
         self.star_log.setMaximumBlockCount(300)
-        self.star_log.setMinimumHeight(90)
+        self.star_log.setMinimumHeight(56)
+        self.star_log.setMaximumHeight(80)
         self.star_log.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         self.star_log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        lay.addWidget(self.star_log)
-        lay.addStretch(1)
+        footer.addWidget(self.star_log)
+        self._expert_star.append(self.star_log)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(w)
-        return scroll
+        return self._with_footer(scroll, footer)
 
-    def _star_log(self, msg: str) -> None:
+    @staticmethod
+    def _with_footer(scroll: QScrollArea, footer: QVBoxLayout) -> QWidget:
+        """Panneau de gauche : réglages défilants, pied fixe (lancer, arrêter, avancement, état)."""
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(scroll, 1)
+        foot = QWidget()
+        foot.setObjectName("footer")
+        foot.setAttribute(Qt.WA_StyledBackground, True)
+        foot.setLayout(footer)
+        lay.addWidget(foot)
+        return page
+
+    @staticmethod
+    def _px_label(slider: QSlider) -> QLabel:
+        lab = QLabel(f"{slider.value()} px")
+        lab.setMinimumWidth(44)
+        lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        slider.valueChanged.connect(lambda v: lab.setText(f"{v} px"))
+        return lab
+
+    # ---------- état de l'interface ----------
+    def _status(self, text: str, kind: str = "info") -> None:
+        self.lbl_status.set_status(text, kind)
+
+    def _status_ready(self) -> None:
+        """État hors traitement : ce qui manque, ou ce qui est prêt."""
+        if self._stacking:
+            return
+        n = len(self._lights)
+        if self._ref_error and n:
+            self._status(self._ref_error, "error")
+        elif not n:
+            self._status(t("Ajoutez des images pour commencer."))
+        elif n == 1:
+            self._status(t("Prêt : 1 image."))
+        else:
+            self._status(t("Prêt : {n} images.").format(n=n))
+
+    def _refresh_actions(self) -> None:
+        """Active chaque commande seulement quand elle peut agir."""
+        if not self._zoom_views_ready:
+            return
+        busy = self._stacking
+        has_ref = self.mask_editor.has_image()
+        self.btn_run.setEnabled(bool(self._lights) and not busy)
+        self.btn_reset.setEnabled(not busy and not self._star_busy)
+        self.btn_lp_redo.setEnabled(self._stack_base is not None and bool(self._lights) and not busy)
+        for box, backing in self._file_boxes:
+            box.set_count(len(backing))
+            box.set_content_enabled(not busy)
+        for lst in (self.list_lights, self.list_darks, self.list_flats, self.list_bias):
+            lst.clear_button.setEnabled(lst.count() > 0)
+        for w_ in self._mask_tools:
+            w_.setEnabled(has_ref)
+        self._btn_ref_reload.setEnabled(bool(self._lights) and not busy)
+        self.ref_stack.setCurrentIndex(1 if has_ref else 0)
+        has_star = self.star_editor.has_image()
+        self.star_stack.setCurrentIndex(1 if has_star else 0)
+        for w_ in self._star_mask_tools:
+            w_.setEnabled(has_star)
+        self.btn_star_run.setEnabled(has_star and self._star_input_ready() and not self._star_busy)
+        self._update_zoom_label()
+
+    def _star_input_ready(self) -> bool:
+        return bool(self._star_file) if self.rb_star_file.isChecked() else self._last_result is not None
+
+    def _set_running(self, on: bool) -> None:
+        self._stacking = bool(on)
+        self.btn_stop.setEnabled(self._stacking)
+        self._refresh_actions()
+
+    def _star_log(self, msg: str, kind: str = "info") -> None:
         self.star_log.appendPlainText(msg)
+        self.lbl_star_status.set_status(msg, kind)
 
     def _set_star_mode(self, on: bool) -> None:
         if not on:
             self._stash_star_mask()
         on = bool(on)
-        self.left_stack.setCurrentWidget(self.star_panel if on else self.panel_scroll)
-        self.btn_star.setText(t("Mode étoiles : ON") if on else t("Mode étoiles : OFF"))
+        self.left_stack.setCurrentWidget(self.star_panel if on else self.stack_panel)
         self.result_stack.setCurrentIndex(1 if on else 0)
         if on:
             self.tabs.setCurrentIndex(1)
@@ -1491,6 +1629,8 @@ class MainWindow(QMainWindow):
         inp = self._star_input()
         if inp is None:
             self.lbl_star_src.setText(t("Aucune image : lancez un empilement ou choisissez une image."))
+            self.lbl_star_status.set_status(t("Aucune image à traiter."))
+            self._refresh_actions()
             return
         if inp["img"] is not None:
             kind = t("linéaire") if inp["linear"] else t("étirée")
@@ -1499,6 +1639,7 @@ class MainWindow(QMainWindow):
         else:
             self.lbl_star_src.setText(os.path.basename(inp["path"]))
         self._load_star_preview()
+        self._refresh_actions()
 
     def _stash_star_mask(self) -> None:
         """Met de côté le masque ciel courant, hors de l'éditeur (qui peut être rechargé)."""
@@ -1551,7 +1692,7 @@ class MainWindow(QMainWindow):
             self._star_key = None
             self._star_full_shape = (0, 0)
             self.star_editor.clear_image()
-            self._star_log(t("ERREUR lecture : {e}").format(e=exc))
+            self._star_log(t("ERREUR lecture : {e}").format(e=exc), "error")
             return
         self._star_full_shape = img.shape[:2]
         if inp.get("linear"):
@@ -1645,7 +1786,7 @@ class MainWindow(QMainWindow):
                 edge_band=self.spin_star_band.value(),
             )
         except Exception as exc:  # noqa: BLE001
-            self._star_log(t("ERREUR masque ML : {e}").format(e=exc))
+            self._star_log(t("ERREUR masque ML : {e}").format(e=exc), "error")
             QMessageBox.critical(self, t("Masque ciel"), str(exc))
             return
         self.star_editor.set_mask(fg)
@@ -1685,8 +1826,9 @@ class MainWindow(QMainWindow):
             max_star_radius=self.spin_star_size.value(),
             grow=self.spin_star_grow.value(),
         )
-        self.btn_star_run.setEnabled(False)
+        self._star_busy = True
         self.btn_star_stop.setEnabled(True)
+        self._refresh_actions()
         self.star_progress.setRange(0, 0)
         self._star_log(t("Traitement de {n}…").format(n=inp["name"]))
         if inp["img"] is not None:
@@ -1706,8 +1848,9 @@ class MainWindow(QMainWindow):
             self._star_log(t("Arrêt demandé…"))
 
     def _star_idle(self) -> None:
-        self.btn_star_run.setEnabled(True)
+        self._star_busy = False
         self.btn_star_stop.setEnabled(False)
+        self._refresh_actions()
         self.star_progress.setRange(0, 1)
         self.star_progress.setValue(1)
 
@@ -1715,12 +1858,12 @@ class MainWindow(QMainWindow):
         self._star_idle()
         self.starless_canvas.set_pixmap(QPixmap(res["preview"]))
         self.tabs.setCurrentIndex(2)   # « Sans étoiles »
-        self._star_log(res["summary"])
+        self._star_log(res["summary"], "ok")
         self._update_zoom_label()
 
     def _on_star_failed(self, msg: str) -> None:
         self._star_idle()
-        self._star_log(t("ERREUR : ") + msg)
+        self._star_log(t("ERREUR : ") + msg, "error")
         QMessageBox.critical(self, t("Erreur"), msg)
 
     def _on_star_cancelled(self) -> None:
@@ -1741,15 +1884,19 @@ class MainWindow(QMainWindow):
         self._update_zoom_label()
 
     def _update_zoom_label(self, *_args) -> None:
-        view = self._zoom_view()
-        if isinstance(view, MaskEditor) and not view.has_image():
-            self.lbl_zoom.setText("")
+        if not self._zoom_views_ready:
             return
-        if isinstance(view, ResultCanvas) and view._pix is None:
-            self.lbl_zoom.setText("")
+        view = self._zoom_view()
+        has = view.has_image() if isinstance(view, MaskEditor) else view._pix is not None
+        for b in self._zoom_btns:
+            b.setEnabled(has)
+        if not has:
+            self.lbl_zoom.setText("—")
+            self.btn_zfit.setChecked(False)
             return
         pct = round(view.zoom_scale() * 100)
-        self.lbl_zoom.setText(t("{p} %  (ajusté)").format(p=pct) if view.zoom_is_fit() else f"{pct} %")
+        self.lbl_zoom.setText(f"{pct} %")
+        self.btn_zfit.setChecked(view.zoom_is_fit())
 
     def _bump_brush(self, delta: int) -> None:
         """Taille du pinceau du mode actif (stacking ou étoiles)."""
@@ -1928,10 +2075,9 @@ class MainWindow(QMainWindow):
             post_denoise=self.spin_denoise.value(),
             fg_chroma=self.spin_fg_chroma.value() / 100.0,
         )
-        self.btn_run.setEnabled(False)
-        self.btn_stop.setEnabled(True)
-        self.btn_reset.setEnabled(False)
+        self._set_running(True)
         self.progress.setValue(0)
+        self._status(t("Empilement de {n} images…").format(n=len(self._lights)))
         self._log(
             t("Empilement de {n} lights (référence : {name}, #{i}) -> {out}").format(
                 n=len(self._lights), name=os.path.basename(self._lights[ref_index]), i=ref_index + 1, out=out_path)
@@ -1951,24 +2097,24 @@ class MainWindow(QMainWindow):
             self.progress.setValue(i)
         if msg:
             self._log(msg)
+            if self.btn_stop.isEnabled():   # après « Arrêter », garder « Arrêt demandé… »
+                self._status(msg)
 
     def _on_done(self, result):
         self._last_result = result   # même tableau que l'onglet « Résultat »
         # le masque d'avant-plan de cet empilement devient le masque ciel du mode étoiles
         self._stack_fg_mask = self._stack_run_mask
         self._stack_fg_mask_new = True
-        self.btn_run.setEnabled(True)
-        self.btn_stop.setEnabled(False)
-        self.btn_reset.setEnabled(True)
         raw = self._meta.get("stack_raw")  # stack AVANT correction PL
         self._stack_base = raw if raw is not None else result
-        self.btn_lp_redo.setEnabled(self._stack_base is not None)
+        self._set_running(False)
         self.tabs.setCurrentIndex(1)
         qimg = u16_to_qimage(result)
         self._result_full = QPixmap.fromImage(qimg)  # pleine résolution conservée
         self._fit_result()
         if self.btn_star.isChecked():
             self._on_star_source_changed()   # recharge le nouveau résultat dans le mode étoiles
+        self._status(t("Terminé : {f}").format(f=os.path.basename(self._last_out or "")), "ok")
         self._log(t("Terminé ! TIFF 16 bits + aperçu PNG + masque PNG écrits dans le dossier de sortie."))
 
     def _lp_feather_value(self):
@@ -2049,9 +2195,11 @@ class MainWindow(QMainWindow):
             self._result_full = QPixmap.fromImage(qimg)
             self._fit_result()
             self.tabs.setCurrentIndex(1)
+            self._status(t("Terminé : {f}").format(f=os.path.basename(out_path)), "ok")
             self._log(t("Réapplication terminée : ") + " ; ".join(f"{k} = {v}" for k, v in paths.items()))
         except Exception as exc:  # noqa: BLE001
             self._log(t("ERREUR correction PL : {e}").format(e=f"{type(exc).__name__} : {exc}"))
+            self._status(t("ERREUR correction PL : {e}").format(e=exc), "error")
             QMessageBox.critical(self, t("Erreur"), f"{type(exc).__name__} : {exc}")
         finally:
             QApplication.restoreOverrideCursor()
@@ -2062,9 +2210,8 @@ class MainWindow(QMainWindow):
         self._update_zoom_label()
 
     def _on_failed(self, msg):
-        self.btn_run.setEnabled(True)
-        self.btn_stop.setEnabled(False)
-        self.btn_reset.setEnabled(True)
+        self._set_running(False)
+        self._status(t("ERREUR : ") + msg, "error")
         self._log(t("ERREUR : ") + msg)
         QMessageBox.critical(self, t("Erreur"), msg)
 
@@ -2073,12 +2220,13 @@ class MainWindow(QMainWindow):
         if self._worker is not None and self._worker.isRunning():
             self._log(t("Arrêt demandé — annulation de l'empilement…"))
             self._worker.cancel()
+            self._status(t("Arrêt demandé…"))
             self.btn_stop.setEnabled(False)
 
     def _on_cancelled(self) -> None:
-        self.btn_run.setEnabled(True)
-        self.btn_stop.setEnabled(False)
-        self.btn_reset.setEnabled(True)
+        self._set_running(False)
+        self.progress.setValue(0)
+        self._status(t("Empilement annulé."))
         self._log(t("Empilement annulé par l'utilisateur."))
 
     def _reset_workspace(self) -> None:
@@ -2178,13 +2326,15 @@ class MainWindow(QMainWindow):
         ):
             scroll.horizontalScrollBar().setValue(0)
             scroll.verticalScrollBar().setValue(0)
-        self.btn_lp_redo.setEnabled(False)
+        self._ref_error = None
+        self.ref_empty.set_text(*self._ref_empty_texts)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.log.clear()
         self.star_log.clear()
         self._on_star_source_changed()
-        self._update_zoom_label()
+        self._refresh_actions()
+        self._status_ready()
         self._log(t("Session et paramètres réinitialisés."))
 
 

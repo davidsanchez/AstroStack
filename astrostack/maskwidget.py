@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -17,6 +17,8 @@ from .zoomview import ZoomMixin
 
 
 class MaskEditor(ZoomMixin, QWidget):
+    image_changed = Signal()  # image chargée ou retirée
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._init_zoom()
@@ -43,6 +45,7 @@ class MaskEditor(ZoomMixin, QWidget):
         self._margin_cache = None
         self._invalidate("red", "blue", "orange")
         self.refresh_zoom()
+        self.image_changed.emit()
 
     def clear_image(self) -> None:
         self._qimg = None
@@ -56,6 +59,7 @@ class MaskEditor(ZoomMixin, QWidget):
         self._painting = False
         self.setFixedSize(1, 1)
         self.update()
+        self.image_changed.emit()
 
     def _content_size(self) -> tuple[int, int]:
         if self._qimg is None:
