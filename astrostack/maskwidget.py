@@ -6,6 +6,8 @@ Le masque vaut 255 là où l'utilisateur a peint (avant-plan, qui restera fixe),
 """
 from __future__ import annotations
 
+import zlib
+
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -13,11 +15,15 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from .i18n import t
+from .smartbrush import EdgeMap, SmartStroke, dab_centers
 from .zoomview import ZoomMixin
+
+UNDO_LEVELS = 50   # actions annulables par image (masques compressés en mémoire)
 
 
 class MaskEditor(ZoomMixin, QWidget):
     image_changed = Signal()  # image chargée ou retirée
+    history_changed = Signal()  # annuler / rétablir (in)disponible
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -33,6 +39,14 @@ class MaskEditor(ZoomMixin, QWidget):
         self.paint_fit = False                # True : le pinceau peint la zone d'exclusion PL
         self.brush_size = 40  # diamètre en pixels de l'aperçu
         self.erase = False
+        self._undo: list[tuple[bytes, bytes]] = []   # états (masque, zone PL) avant chaque action
+        self._redo: list[tuple[bytes, bytes]] = []
+        self._before: tuple[np.ndarray, np.ndarray] | None = None  # état au début du trait
+        self.setFocusPolicy(Qt.ClickFocus)    # Ctrl+Z agit sur le masque, pas sur le dernier champ édité
+        self.follow_edges = True              # le trait s'arrête aux sauts de luminosité
+        self._edges: EdgeMap | None = None    # calculé au premier trait sur l'image
+        self._stroke: SmartStroke | None = None
+        self._last: tuple[int, int] | None = None  # dernier point peint du trait en cours
         self._pos: tuple[int, int] | None = None
         self._painting = False
         self.setToolTip(t("Peignez l’avant-plan en rouge ; les zones non peintes sont alignées comme le ciel."))
@@ -40,19 +54,23 @@ class MaskEditor(ZoomMixin, QWidget):
     # --- contenu ---
     def set_image(self, qimg: QImage) -> None:
         self._qimg = qimg
+        self._forget_edges()
         self._mask = np.zeros((qimg.height(), qimg.width()), dtype=np.uint8)
         self._fit = np.zeros((qimg.height(), qimg.width()), dtype=np.uint8)
         self._margin_cache = None
         self._invalidate("red", "blue", "orange")
+        self._clear_history()
         self.refresh_zoom()
         self.image_changed.emit()
 
     def clear_image(self) -> None:
         self._qimg = None
+        self._forget_edges()
         self._mask = None
         self._fit = None
         self._margin_cache = None
         self._invalidate("red", "blue", "orange")
+        self._clear_history()
         self._zoom = None
         self._pos_w = None
         self._pos = None
@@ -60,6 +78,61 @@ class MaskEditor(ZoomMixin, QWidget):
         self.setFixedSize(1, 1)
         self.update()
         self.image_changed.emit()
+
+    # --- historique (annuler / rétablir) ---
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self) -> None:
+        self._step(self._undo, self._redo)
+
+    def redo(self) -> None:
+        self._step(self._redo, self._undo)
+
+    def _step(self, src: list, dst: list) -> None:
+        if not src or self._painting:
+            return
+        dst.append(self._pack(self._mask, self._fit))
+        self._mask, self._fit = (np.frombuffer(zlib.decompress(b), np.uint8).reshape(self._mask.shape).copy()
+                                 for b in src.pop())
+        self._margin_cache = None
+        self._invalidate("red", "blue", "orange")
+        self.update()
+        self.history_changed.emit()
+
+    @staticmethod
+    def _pack(mask: np.ndarray, fit: np.ndarray) -> tuple[bytes, bytes]:
+        return zlib.compress(mask.tobytes(), 1), zlib.compress(fit.tobytes(), 1)
+
+    def _record(self, mask: np.ndarray, fit: np.ndarray) -> None:
+        """Mémorise l'état d'avant une action, si elle a changé quelque chose."""
+        if np.array_equal(mask, self._mask) and np.array_equal(fit, self._fit):
+            return
+        self._undo.append(self._pack(mask, fit))
+        del self._undo[:-UNDO_LEVELS]
+        self._redo.clear()
+        self.history_changed.emit()
+
+    def _clear_history(self) -> None:
+        self._undo.clear()
+        self._redo.clear()
+        self._before = None
+        self.history_changed.emit()
+
+    def _forget_edges(self) -> None:
+        self._edges = None
+        self._stroke = None
+        self._last = None
+
+    def _edge_map(self) -> EdgeMap:
+        if self._edges is None:
+            q = self._qimg.convertToFormat(QImage.Format_RGBA8888)
+            a = np.frombuffer(q.constBits(), np.uint8, count=q.height() * q.width() * 4)
+            self._edges = EdgeMap(a.reshape(q.height(), q.width(), 4)[..., :3])
+        return self._edges
 
     def _content_size(self) -> tuple[int, int]:
         if self._qimg is None:
@@ -75,8 +148,9 @@ class MaskEditor(ZoomMixin, QWidget):
         """QImage actuellement affichée (pour alimenter le masque ML)."""
         return self._qimg
 
-    def set_mask(self, mask_u8: np.ndarray) -> None:
-        """Pose un masque externe (ex. masque ML), redimensionné à l'aperçu si besoin."""
+    def set_mask(self, mask_u8: np.ndarray, undoable: bool = False) -> None:
+        """Pose un masque externe (ex. masque ML), redimensionné à l'aperçu si besoin.
+        undoable : action de l'utilisateur, annulable ; sinon c'est un nouveau point de départ."""
         if self._qimg is None:
             return
         m = np.asarray(mask_u8)
@@ -86,7 +160,12 @@ class MaskEditor(ZoomMixin, QWidget):
             import cv2
 
             m = cv2.resize(m, (self._qimg.width(), self._qimg.height()), interpolation=cv2.INTER_LINEAR)
+        old = self._mask
         self._mask = m.astype(np.uint8)
+        if undoable:
+            self._record(old, self._fit)
+        else:
+            self._clear_history()
         self._margin_cache = None
         self._invalidate("red", "orange")
         self.update()
@@ -99,7 +178,8 @@ class MaskEditor(ZoomMixin, QWidget):
 
     def clear_fit_mask(self) -> None:
         if self._fit is not None:
-            self._fit[:] = 0
+            old, self._fit = self._fit, np.zeros_like(self._fit)
+            self._record(self._mask, old)
             self._invalidate("blue")
             self.update()
 
@@ -111,14 +191,16 @@ class MaskEditor(ZoomMixin, QWidget):
 
     def clear_mask(self) -> None:
         if self._mask is not None:
-            self._mask[:] = 0
+            old, self._mask = self._mask, np.zeros_like(self._mask)
+            self._record(old, self._fit)
             self._margin_cache = None
             self._invalidate("red", "orange")
             self.update()
 
     def invert_mask(self) -> None:
         if self._mask is not None:
-            self._mask = np.where(self._mask > 0, 0, 255).astype(np.uint8)
+            old, self._mask = self._mask, np.where(self._mask > 0, 0, 255).astype(np.uint8)
+            self._record(old, self._fit)
             self._margin_cache = None
             self._invalidate("red", "orange")
             self.update()
@@ -143,32 +225,46 @@ class MaskEditor(ZoomMixin, QWidget):
         return max(1.0, self.brush_size / 2) * self.width() / self._qimg.width()
 
     def _paint(self, ev) -> None:
-        pos = self._img_pos(ev)
-        if pos is None or self._mask is None:
+        if self._mask is None or self._qimg is None or self.width() <= 0:
             return
-        x, y = pos
         target = self._fit if self.paint_fit else self._mask
         if target is None:
             return
-        # seule la boîte autour du pinceau est mise à jour (pas toute l'image)
+        # position non bornée à l'image : un trait qui longe le cadre n'est pas interrompu
+        pos = (int(ev.position().x() * self._qimg.width() / self.width()),
+               int(ev.position().y() * self._qimg.height() / self.height()))
         r = max(1, self.brush_size // 2)
-        H, W = target.shape
-        y0, y1 = max(0, y - r), min(H, y + r + 1)
-        x0, x1 = max(0, x - r), min(W, x + r + 1)
-        yy, xx = np.ogrid[y0:y1, x0:x1]
-        m = (xx - x) ** 2 + (yy - y) ** 2 <= r * r
-        sub = target[y0:y1, x0:x1]
-        sub[m] = 0 if self.erase else 255
-        # calque déjà construit : on ne met à jour que la boîte du pinceau
-        layer = "blue" if self.paint_fit else "red"
-        rgba = self._rgba[layer]
-        if rgba is not None:
-            rgba[y0:y1, x0:x1, 3] = (sub > 0).astype(np.uint8) * 110
+        for x, y in dab_centers(self._last, pos, r):
+            self._dab(target, x, y, r)
+        self._last = pos
         self.update()
 
+    def _dab(self, target: np.ndarray, x: int, y: int, r: int) -> None:
+        """Pose le pinceau en un point ; seule la boîte autour de lui est mise à jour."""
+        if self._stroke is not None:
+            hit = self._stroke.dab(x, y, r)
+            if hit is None:
+                return
+            rows, cols, m = hit
+        else:
+            H, W = target.shape
+            rows = slice(max(0, y - r), max(0, min(H, y + r + 1)))
+            cols = slice(max(0, x - r), max(0, min(W, x + r + 1)))
+            yy, xx = np.ogrid[rows, cols]
+            m = (xx - x) ** 2 + (yy - y) ** 2 <= r * r
+        sub = target[rows, cols]
+        sub[m] = 0 if self.erase else 255
+        # calque déjà construit : on ne met à jour que la boîte du pinceau
+        rgba = self._rgba["blue" if self.paint_fit else "red"]
+        if rgba is not None:
+            rgba[rows, cols, 3] = (sub > 0).astype(np.uint8) * 110
+
     def mousePressEvent(self, ev) -> None:
-        if ev.button() == Qt.LeftButton:
+        if ev.button() == Qt.LeftButton and self._qimg is not None:
             self._painting = True
+            self._before = (self._mask.copy(), self._fit.copy())
+            self._last = None
+            self._stroke = SmartStroke(self._edge_map()) if self.follow_edges else None
             self._paint(ev)
 
     def mouseMoveEvent(self, ev) -> None:
@@ -179,7 +275,14 @@ class MaskEditor(ZoomMixin, QWidget):
         self.update()
 
     def mouseReleaseEvent(self, ev) -> None:
+        if ev.button() != Qt.LeftButton or not self._painting:
+            return
         self._painting = False
+        if self._before is not None:   # un trait entier = une seule action
+            self._record(*self._before)
+            self._before = None
+        self._stroke = None
+        self._last = None
         # la marge (dilatation) n'est recalculée qu'à la fin du trait, pas à chaque point
         self._margin_cache = None
         self._invalidate("orange")

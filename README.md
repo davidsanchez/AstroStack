@@ -51,7 +51,7 @@ python run.py
 ```
 
 1. **Ajouter** les lights (RAW) — l'image centrale est la référence par défaut ; cliquez sur une autre image pour la choisir — puis les **darks** (ISO/exposition/température proches des lights).
-2. Dans l'onglet **Référence**, peignez l'**avant-plan** en rouge (pinceau réglable, gomme, masque automatique, inverser, effacer).
+2. Dans l'onglet **Référence**, peignez l'**avant-plan** en rouge (pinceau réglable, gomme, masque automatique, inverser, effacer). Avec **S'arrêter aux bords** (touche `B`), le trait reste du côté où il commence et ne déborde pas sur le ciel ; décochez pour peindre tout le disque. `Ctrl+Z` annule la dernière action sur le masque, `Ctrl+Maj+Z` la rétablit.
 3. Choisissez le dossier de sortie avec **Choisir…** ; **Ouvrir** permet de l'afficher dans le gestionnaire de fichiers.
 4. En mode simple, réglez au besoin la **marge d'empilement** (20 px par défaut). **Écrire aussi un TIFF étiré** est coché par défaut ; décochez-le si vous ne souhaitez pas cette version prête à regarder. La marge élargit l'avant-plan pour l'empilement uniquement ; elle ne change ni le masque exporté ni la correction de pollution lumineuse.
 5. **« Lancer l'empilement »**, toujours visible en bas du panneau, crée un TIFF linéaire nommé d'après l'image de référence, suivi de `_Astrostack`, ainsi qu'un aperçu PNG et un masque PNG. Si le nom existe déjà, un numéro est ajouté pour éviter l'écrasement. Le TIFF étiré est créé par défaut dans l'interface. En CLI, il faut préciser `--stretched-tif`.
@@ -232,6 +232,7 @@ astrostack/
   cli.py         ligne de commande (--auto-mask heuristic|ml)
   mainwindow.py  fenêtre principale (Qt) : panneaux, actions, aperçus
   maskwidget.py  éditeur de masque au pinceau (Qt)
+  smartbrush.py  pinceau qui s'arrête aux bords (sauts de luminosité)
   zoomview.py    zoom et centrage des aperçus (Qt)
   widgets.py     widgets réutilisables (sections repliables)
   worker.py      thread de calcul (Qt), annulable

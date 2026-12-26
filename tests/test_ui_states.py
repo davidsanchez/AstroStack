@@ -141,3 +141,26 @@ def test_toggling_sections_keeps_window_size(win, expert):
             for _ in range(5):
                 QApplication.processEvents()
             assert win.size() == size
+
+
+def test_ctrl_z_undoes_the_mask_even_after_editing_a_field(win, frames):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    _add(win, frames)
+    win.activateWindow()
+    ed, spin = win.mask_editor, win.spin_top_boost
+    assert not win.btn_mask_undo.isEnabled()
+    spin.setFocus()
+    spin.lineEdit().selectAll()
+    QTest.keyClicks(spin, "1")
+    value = spin.value()
+    QTest.mouseClick(ed, Qt.LeftButton, Qt.NoModifier, QPoint(ed.width() // 2, ed.height() // 2))
+    assert ed.get_mask().any() and win.btn_mask_undo.isEnabled()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Z, Qt.ControlModifier)
+    assert not ed.get_mask().any() and spin.value() == value
+    assert not win.btn_mask_undo.isEnabled() and win.btn_mask_redo.isEnabled()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+    assert ed.get_mask().any()
+    win.btn_mask_undo.click()
+    assert not ed.get_mask().any()
