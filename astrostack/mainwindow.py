@@ -417,6 +417,16 @@ class MainWindow(QMainWindow):
         row_brush.addWidget(self.slider_brush, 1)
         row_brush.addWidget(self._px_label(self.slider_brush))
         lay_mask.addLayout(row_brush)
+        self.chk_edges = QCheckBox(t("S'arrêter aux bords"))
+        self.chk_edges.setChecked(True)
+        self.chk_edges.setToolTip(t("Le trait reste du côté où il commence et s’arrête là où la luminosité change nettement (crête, toit, arbre). Décochez pour peindre tout le disque."))
+        self.chk_edges.toggled.connect(lambda v: setattr(self.mask_editor, "follow_edges", bool(v)))
+        row_edges = QHBoxLayout()
+        row_edges.addWidget(self.chk_edges, 1)
+        self.btn_mask_undo, self.btn_mask_redo = self._history_buttons(lambda: self.mask_editor)
+        row_edges.addWidget(self.btn_mask_undo)
+        row_edges.addWidget(self.btn_mask_redo)
+        lay_mask.addLayout(row_edges)
         row_tools = QHBoxLayout()
         self.chk_erase = QCheckBox(t("Gomme"))
         self.chk_erase.setToolTip(t("Active la gomme : les traits retirent le masque au lieu de peindre l’avant-plan."))
@@ -528,8 +538,9 @@ class MainWindow(QMainWindow):
                     out += _layout_widgets(it.layout())
             return out
         # réglages avancés du masque, visibles seulement en mode expert
-        self._expert_mask = ([self.chk_lum_refine, self.btn_lum_reset] + _layout_widgets(form_lum))
-        self._mask_tools = [self.slider_brush, self.chk_erase, btn_inv, btn_clear, btn_ml]
+        self._expert_mask = (_layout_widgets(row_sky) + [self.chk_lum_refine, self.btn_lum_reset]
+                             + _layout_widgets(form_lum))
+        self._mask_tools = [self.slider_brush, self.chk_edges, self.chk_erase, btn_inv, btn_clear, btn_ml]
         self._btn_ref_reload = btn_mask
         left.addWidget(box_mask)
 
@@ -900,6 +911,7 @@ class MainWindow(QMainWindow):
         self.ref_stack.addWidget(self.ref_empty)
         self.ref_stack.addWidget(self.mask_scroll)
         self.mask_editor.image_changed.connect(self._refresh_actions)
+        self.mask_editor.history_changed.connect(self._refresh_history)
         self.tabs.addTab(self.ref_stack, t("Référence"))
         self.tabs.setTabToolTip(0, t("Image de référence : peignez ici les éléments fixes de l’avant-plan."))
         self.result_canvas = ResultCanvas(
@@ -952,7 +964,11 @@ class MainWindow(QMainWindow):
             "Ctrl+M": (t("Générer le masque automatique (ONNX)"), self._ml_mask),
             "Ctrl+Return": (t("Lancer l'empilement"), self._run),
             "Escape": (t("Arrêter l'empilement"), self._on_stop),
+            "Ctrl+Z": (t("Annuler la dernière action sur le masque"), lambda: self._active_editor().undo()),
+            "Ctrl+Shift+Z": (t("Rétablir l'action annulée"), lambda: self._active_editor().redo()),
+            "Ctrl+Y": (t("Rétablir l'action annulée"), lambda: self._active_editor().redo()),
             t("X"): (t("Gomme (on/off)"), self._toggle_erase),
+            "B": (t("S'arrêter aux bords (on/off)"), self._toggle_edges),
             t("I"): (t("Inverser le masque"), self._invert_current),
             "+": (t("Pinceau plus gros"), lambda: self._bump_brush(+10)),
             "=": (t("Pinceau plus gros (clavier US)"), lambda: self._bump_brush(+10)),
@@ -1271,6 +1287,7 @@ class MainWindow(QMainWindow):
         self.star_stack.addWidget(self.star_empty)
         self.star_stack.addWidget(self.star_mask_scroll)
         self.star_editor.image_changed.connect(self._refresh_actions)
+        self.star_editor.history_changed.connect(self._refresh_history)
         self.result_stack.addWidget(self.star_stack)   # page 1 : mode étoiles
 
     def _build_star_mask_box(self) -> QGroupBox:
@@ -1291,6 +1308,16 @@ class MainWindow(QMainWindow):
         row_b.addWidget(self.slider_star_brush, 1)
         row_b.addWidget(self._px_label(self.slider_star_brush))
         lay.addLayout(row_b)
+        self.chk_star_edges = QCheckBox(t("S'arrêter aux bords"))
+        self.chk_star_edges.setChecked(True)
+        self.chk_star_edges.setToolTip(t("Le trait reste du côté où il commence et s’arrête là où la luminosité change nettement (crête, toit, arbre). Décochez pour peindre tout le disque."))
+        self.chk_star_edges.toggled.connect(lambda v: setattr(self.star_editor, "follow_edges", bool(v)))
+        row_edges = QHBoxLayout()
+        row_edges.addWidget(self.chk_star_edges, 1)
+        self.btn_star_undo, self.btn_star_redo = self._history_buttons(lambda: self.star_editor)
+        row_edges.addWidget(self.btn_star_undo)
+        row_edges.addWidget(self.btn_star_redo)
+        lay.addLayout(row_edges)
 
         row_t = QHBoxLayout()
         self.chk_star_erase = QCheckBox(t("Gomme"))
@@ -1308,7 +1335,7 @@ class MainWindow(QMainWindow):
 
         row_ml = QHBoxLayout()
         btn_ml = QPushButton(t("Masque auto (ONNX)"))
-        btn_ml.setToolTip(t("Calcule le ciel avec le modèle ONNX (réglages ci-dessous). Remplace le masque peint."))
+        btn_ml.setToolTip(t("Calcule le ciel avec le modèle ONNX (réglages en mode Expert). Remplace le masque peint."))
         btn_ml.clicked.connect(self._star_ml_mask)
         btn_rl = QPushButton(t("Recharger"))
         btn_rl.setToolTip(t("Recharge l'image. Le masque est effacé, ou remplacé par celui de l'empilement pour le résultat de l'empilement."))
@@ -1327,7 +1354,8 @@ class MainWindow(QMainWindow):
         self.spin_star_boost.setValue(0.5)
         self.spin_star_boost.setMaximumWidth(80)
         row_sky.addWidget(self.chk_star_top, 1)
-        row_sky.addWidget(QLabel(t("Facteur")))
+        lbl_boost = QLabel(t("Facteur"))
+        row_sky.addWidget(lbl_boost)
         row_sky.addWidget(self.spin_star_boost)
         lay.addLayout(row_sky)
 
@@ -1362,11 +1390,11 @@ class MainWindow(QMainWindow):
         btn_def.clicked.connect(self._reset_star_mask_params)
         form_lum.addRow(btn_def)
         lay.addLayout(form_lum)
-        # comme pour l'empilement : l'affinage par la luminance est réservé au mode expert
-        self._expert_star = [self.chk_star_lum, btn_def]
+        # comme pour l'empilement : dégradé ciel et affinage par la luminance sont réservés au mode expert
+        self._expert_star = [self.chk_star_top, lbl_boost, self.spin_star_boost, self.chk_star_lum, btn_def]
         for sp in (self.spin_star_thr, self.spin_star_band, self.spin_star_res):
             self._expert_star += [form_lum.labelForField(sp), sp]
-        self._star_mask_tools = [self.slider_star_brush, self.chk_star_erase, btn_inv, btn_clr, btn_ml, btn_rl]
+        self._star_mask_tools = [self.slider_star_brush, self.chk_star_edges, self.chk_star_erase, btn_inv, btn_clr, btn_ml, btn_rl]
         return box
 
     def _reset_star_mask_params(self) -> None:
@@ -1789,7 +1817,7 @@ class MainWindow(QMainWindow):
             self._star_log(t("ERREUR masque ML : {e}").format(e=exc), "error")
             QMessageBox.critical(self, t("Masque ciel"), str(exc))
             return
-        self.star_editor.set_mask(fg)
+        self.star_editor.set_mask(fg, undoable=True)
         self._star_log(t("Masque ML appliqué : retouchez au pinceau si besoin."))
 
     def _run_star(self) -> None:
@@ -1909,8 +1937,34 @@ class MainWindow(QMainWindow):
         cb = self.chk_star_erase if self.btn_star.isChecked() else self.chk_erase
         cb.setChecked(not cb.isChecked())
 
+    def _toggle_edges(self) -> None:
+        cb = self.chk_star_edges if self.btn_star.isChecked() else self.chk_edges
+        cb.setChecked(not cb.isChecked())
+
+    def _active_editor(self) -> MaskEditor:
+        return self.star_editor if self.btn_star.isChecked() else self.mask_editor
+
     def _invert_current(self) -> None:
-        (self.star_editor if self.btn_star.isChecked() else self.mask_editor).invert_mask()
+        self._active_editor().invert_mask()
+
+    def _history_buttons(self, editor) -> tuple[QPushButton, QPushButton]:
+        """Boutons annuler / rétablir ; editor() est résolu au clic (créé après le panneau)."""
+        undo, redo = QPushButton(t("Annuler")), QPushButton(t("Rétablir"))
+        undo.setToolTip(t("Annuler la dernière action sur le masque") + " (" + QKeySequence("Ctrl+Z").toString(QKeySequence.NativeText) + ")")
+        redo.setToolTip(t("Rétablir l'action annulée") + " (" + QKeySequence("Ctrl+Shift+Z").toString(QKeySequence.NativeText) + ")")
+        undo.clicked.connect(lambda: editor().undo())
+        redo.clicked.connect(lambda: editor().redo())
+        undo.setEnabled(False)
+        redo.setEnabled(False)
+        return undo, redo
+
+    def _refresh_history(self) -> None:
+        if not self._zoom_views_ready:
+            return
+        for ed, undo, redo in ((self.mask_editor, self.btn_mask_undo, self.btn_mask_redo),
+                               (self.star_editor, self.btn_star_undo, self.btn_star_redo)):
+            undo.setEnabled(ed.can_undo())
+            redo.setEnabled(ed.can_redo())
 
     def eventFilter(self, obj, ev):
         """Molette : pinceau +/- 10 px ; Ctrl + molette : zoom de la vue active."""
@@ -2009,7 +2063,7 @@ class MainWindow(QMainWindow):
             lum_edge=self.spin_edge_band.value() > 0,     # bord recalé sur la luminance pleine résolution
             edge_band=self.spin_edge_band.value(),        # largeur de la bande (px)
         )
-        self.mask_editor.set_mask(fg)  # set_mask redimensionne le masque à l'aperçu affiché
+        self.mask_editor.set_mask(fg, undoable=True)  # set_mask redimensionne le masque à l'aperçu affiché
         self._log(t("Masque ML appliqué — retouchez au pinceau : rouge = avant-plan (fixe), le reste sera aligné."))
 
     # ---------- lancement ----------
@@ -2278,6 +2332,7 @@ class MainWindow(QMainWindow):
         self.rb_star_stack.setChecked(True)
         self._reset_star_mask_params()
         self.slider_star_brush.setValue(40)
+        self.chk_star_edges.setChecked(True)
         self.chk_star_erase.setChecked(False)
         self.spin_star_sigma.setValue(4.0)
         self.spin_star_size.setValue(12)
@@ -2287,6 +2342,7 @@ class MainWindow(QMainWindow):
         self.chk_erase.setChecked(False)
         self.chk_fit.setChecked(False)
         self.slider_brush.setValue(40)
+        self.chk_edges.setChecked(True)
         self.chk_top_sky.setChecked(True)
         self.spin_top_boost.setValue(0.5)
         self.chk_lum_refine.setChecked(True)
