@@ -1,6 +1,7 @@
 # Historique des versions
 
 Les versions les plus récentes sont en haut.
+- **Non publié** — **paquets Linux (x86_64)** : `.deb`, `.rpm` et AppImage construits et publiés avec chaque Release, avec entrée de menu et icône ; installation et démarrage vérifiés par la CI sur Ubuntu, Debian et Fedora. **Paquet Python** (`.whl`) installable avec `pipx`. `pyproject.toml` lit la version dans `astrostack/__init__.py`. Workflow : actions GitHub passées à Node 24.
 - **Non publié** — **« Dégradé ciel » et son « Facteur » réservés au mode Expert**, pour l'empilement et le mode étoiles. En mode Simple, le dégradé reste appliqué avec ses réglages en cours (activé, 0,50 par défaut).
 - **Non publié** — **annuler / rétablir sur le masque** : `Ctrl+Z` et `Ctrl+Maj+Z` (ou `Ctrl+Y`), plus deux boutons. Un trait entier compte pour une action ; gomme, inverser, effacer, masque ONNX et zone PL sont aussi annulables. 50 actions au plus, historique séparé pour l'empilement et le mode étoiles, remis à zéro quand l'image change.
 - **Non publié** — **le pinceau du masque s'arrête aux bords** : un trait reste du côté où il commence et ne franchit pas les sauts nets de luminosité (crête, toit, arbre) ; les dégradés du ciel et les étoiles ne sont pas pris pour des bords. Vaut pour l'avant-plan, la gomme, la zone PL et le mode étoiles. Case **« S'arrêter aux bords »** (cochée par défaut, touche `B`). Un geste rapide ne laisse plus de trous dans le trait. Nouveaux `astrostack/smartbrush.py` et `tests/test_smart_brush.py`.

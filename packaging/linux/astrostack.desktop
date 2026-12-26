@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=AstroStack
+GenericName=Night landscape stacking
+GenericName[fr]=Empilement de paysages de nuit
+Comment=Align and stack night sky photos with a fixed foreground
+Comment[fr]=Aligne et empile des photos de nuit avec un avant-plan fixe
+Exec=astrostack
+Icon=astrostack
+Terminal=false
+Categories=Graphics;Photography;
+Keywords=astrophotography;stacking;RAW;night;stars;
+StartupWMClass=astrostack

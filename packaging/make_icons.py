@@ -1,7 +1,8 @@
 """Icône d'AstroStack.
 
 Usage :
-  python packaging/make_icons.py            -> génère packaging/build/icon.ico (+ icon.icns sur macOS)
+  python packaging/make_icons.py            -> génère packaging/build/icon.ico (+ icon.icns sur macOS,
+                                               + hicolor/ sur Linux)
   python packaging/make_icons.py --draw     -> redessine packaging/icon.png (1024 px, source versionnée)
 
 Le dessin est procédural (ciel étoilé, crête de montagne, étoile lumineuse), sans image externe.
@@ -116,6 +117,19 @@ def build_icns(src: Image.Image) -> str | None:
     return out
 
 
+def build_hicolor(src: Image.Image) -> str | None:
+    """Arborescence d'icônes des bureaux Linux (paquets .deb, .rpm et AppImage)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    root = os.path.join(BUILD, "hicolor")
+    shutil.rmtree(root, ignore_errors=True)
+    for n in [16, 32, 48, 64, 128, 256, 512]:
+        d = os.path.join(root, f"{n}x{n}", "apps")
+        os.makedirs(d)
+        src.resize((n, n), Image.LANCZOS).save(os.path.join(d, "astrostack.png"))
+    return root
+
+
 def main() -> None:
     os.makedirs(BUILD, exist_ok=True)
     if "--draw" in sys.argv or not os.path.exists(SRC_PNG):
@@ -125,6 +139,7 @@ def main() -> None:
     print("ico ->", build_ico(src))
     icns = build_icns(src)
     print("icns ->", icns or "ignoré (pas macOS)")
+    print("hicolor ->", build_hicolor(src) or "ignoré (pas Linux)")
 
 
 if __name__ == "__main__":
