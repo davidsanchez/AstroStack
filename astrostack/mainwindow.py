@@ -538,7 +538,8 @@ class MainWindow(QMainWindow):
                     out += _layout_widgets(it.layout())
             return out
         # réglages avancés du masque, visibles seulement en mode expert
-        self._expert_mask = ([self.chk_lum_refine, self.btn_lum_reset] + _layout_widgets(form_lum))
+        self._expert_mask = (_layout_widgets(row_sky) + [self.chk_lum_refine, self.btn_lum_reset]
+                             + _layout_widgets(form_lum))
         self._mask_tools = [self.slider_brush, self.chk_edges, self.chk_erase, btn_inv, btn_clear, btn_ml]
         self._btn_ref_reload = btn_mask
         left.addWidget(box_mask)
@@ -1334,7 +1335,7 @@ class MainWindow(QMainWindow):
 
         row_ml = QHBoxLayout()
         btn_ml = QPushButton(t("Masque auto (ONNX)"))
-        btn_ml.setToolTip(t("Calcule le ciel avec le modèle ONNX (réglages ci-dessous). Remplace le masque peint."))
+        btn_ml.setToolTip(t("Calcule le ciel avec le modèle ONNX (réglages en mode Expert). Remplace le masque peint."))
         btn_ml.clicked.connect(self._star_ml_mask)
         btn_rl = QPushButton(t("Recharger"))
         btn_rl.setToolTip(t("Recharge l'image. Le masque est effacé, ou remplacé par celui de l'empilement pour le résultat de l'empilement."))
@@ -1353,7 +1354,8 @@ class MainWindow(QMainWindow):
         self.spin_star_boost.setValue(0.5)
         self.spin_star_boost.setMaximumWidth(80)
         row_sky.addWidget(self.chk_star_top, 1)
-        row_sky.addWidget(QLabel(t("Facteur")))
+        lbl_boost = QLabel(t("Facteur"))
+        row_sky.addWidget(lbl_boost)
         row_sky.addWidget(self.spin_star_boost)
         lay.addLayout(row_sky)
 
@@ -1388,8 +1390,8 @@ class MainWindow(QMainWindow):
         btn_def.clicked.connect(self._reset_star_mask_params)
         form_lum.addRow(btn_def)
         lay.addLayout(form_lum)
-        # comme pour l'empilement : l'affinage par la luminance est réservé au mode expert
-        self._expert_star = [self.chk_star_lum, btn_def]
+        # comme pour l'empilement : dégradé ciel et affinage par la luminance sont réservés au mode expert
+        self._expert_star = [self.chk_star_top, lbl_boost, self.spin_star_boost, self.chk_star_lum, btn_def]
         for sp in (self.spin_star_thr, self.spin_star_band, self.spin_star_res):
             self._expert_star += [form_lum.labelForField(sp), sp]
         self._star_mask_tools = [self.slider_star_brush, self.chk_star_edges, self.chk_star_erase, btn_inv, btn_clr, btn_ml, btn_rl]

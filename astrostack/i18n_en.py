@@ -190,7 +190,7 @@ EN = {
     "Peignez l'avant-plan en rouge : il ne sera jamais modifié. Les étoiles ne sont retirées que sur le ciel non peint.": "Paint the foreground in red: it will never be modified. Stars are removed only from the unpainted sky.",
     "Peignez l'avant-plan en rouge, ou utilisez « Masque auto (ONNX) ».": "Paint the foreground in red, or use \"Auto mask (ONNX)\".",
     "Aucune image chargée.": "No image loaded.",
-    "Calcule le ciel avec le modèle ONNX (réglages ci-dessous). Remplace le masque peint.": "Computes the sky with the ONNX model (settings below). Replaces the painted mask.",
+    "Calcule le ciel avec le modèle ONNX (réglages en mode Expert). Remplace le masque peint.": "Computes the sky with the ONNX model (settings in Expert mode). Replaces the painted mask.",
     "Recharge l'image. Le masque est effacé, ou remplacé par celui de l'empilement pour le résultat de l'empilement.": "Reloads the image. The mask is cleared, or replaced by the stacking mask for the stacking result.",
     "Le masque ML a besoin de onnxruntime :\n\n    pip install onnxruntime": "The ML mask needs onnxruntime:\n\n    pip install onnxruntime",
     "Masque ML : inférence en cours…": "ML mask: running inference…",

@@ -148,6 +148,7 @@ def test_ctrl_z_undoes_the_mask_even_after_editing_a_field(win, frames):
     from PySide6.QtTest import QTest
 
     _add(win, frames)
+    win.btn_expert.setChecked(True)   # le facteur du dégradé ciel n'est visible qu'en expert
     win.activateWindow()
     ed, spin = win.mask_editor, win.spin_top_boost
     assert not win.btn_mask_undo.isEnabled()
@@ -164,3 +165,12 @@ def test_ctrl_z_undoes_the_mask_even_after_editing_a_field(win, frames):
     assert ed.get_mask().any()
     win.btn_mask_undo.click()
     assert not ed.get_mask().any()
+
+
+def test_sky_gradient_is_expert_only(win):
+    ws = (win.chk_top_sky, win.spin_top_boost, win.chk_star_top, win.spin_star_boost)
+    win.btn_expert.setChecked(True)
+    assert not any(w.isHidden() for w in ws)
+    win.btn_expert.setChecked(False)
+    assert all(w.isHidden() for w in ws)
+    assert win.chk_top_sky.isChecked() and win.spin_top_boost.value() == 0.5   # toujours appliqué
