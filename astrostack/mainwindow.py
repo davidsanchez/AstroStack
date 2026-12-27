@@ -2396,6 +2396,7 @@ class MainWindow(QMainWindow):
 
 def main() -> None:
     app = QApplication(sys.argv)
+    app.setDesktopFileName("astrostack")  # Linux : icône et nom du menu (Wayland)
     app.setStyle("Fusion")  # rendu identique Mac/Windows, base du thème sombre
     app.setStyleSheet(DARK_QSS)
     win = MainWindow()

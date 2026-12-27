@@ -42,7 +42,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-> `rawpy` fournit des wheels précompilés (LibRaw inclus) pour macOS (Apple Silicon & Intel) et Windows.
+> `rawpy` fournit des wheels précompilés (LibRaw inclus) pour macOS (Apple Silicon & Intel), Windows et Linux.
 
 ## Utilisation (GUI)
 
@@ -137,6 +137,19 @@ Les versions prêtes à installer sont publiées dans la page **Releases** du d�
   version installée n'est pas signée, il faut soit le désactiver (**Sécurité Windows → Contrôle des applications
   et du navigateur → Paramètres du Contrôle intelligent des applications → Désactivé** ; selon la version de Windows,
   le réactiver ensuite peut exiger une réinstallation), soit attendre une version signée.
+- **Linux (64 bits, x86_64)** — glibc 2.35 ou plus récente (Ubuntu 22.04, Debian 12, Fedora récente…) :
+  - **Ubuntu, Debian, Mint** : `sudo apt install ./AstroStack-<version>-linux-x86_64.deb`
+  - **Fedora** : `sudo dnf install ./AstroStack-<version>-linux-x86_64.rpm`
+  - **openSUSE** (non testé) : `sudo zypper install --allow-unsigned-rpm ./AstroStack-<version>-linux-x86_64.rpm`
+  - **Autres distributions, sans installation** : `chmod +x AstroStack-<version>-linux-x86_64.AppImage`, puis le lancer.
+    Si le système n'a pas FUSE : ajouter `--appimage-extract-and-run`.
+
+  Le .deb et le .rpm ajoutent AstroStack au menu et la commande `astrostack`. Pas de mise à jour automatique :
+  installer le paquet de la nouvelle version par-dessus.
+- **Avec Python (3.10 ou plus, tous systèmes)** : installe aussi la ligne de commande `astrostack-cli`.
+  ```bash
+  pipx install "astrostack[ml] @ git+https://github.com/davidsanchez/AstroStack"
+  ```
 
 Le masque ML (ONNX) est inclus ; son modèle (~14 Mo) est téléchargé au premier usage.
 
@@ -200,6 +213,8 @@ python packaging/make_icons.py
 pyinstaller --noconfirm packaging/astrostack.spec
 # macOS : dist/AstroStack.app   Windows : dist/AstroStack/AstroStack.exe
 # (installeur Windows : ISCC /DAppVersion=2.0.0 packaging\astrostack.iss)
+# Linux : dist/AstroStack/AstroStack, puis .deb, .rpm et AppImage :
+#   packaging/linux/build_packages.sh 2.3.0
 ```
 
 ## Historique

@@ -1,4 +1,5 @@
-# Build automatique à chaque tag v* (ex. v1.2.0) : application macOS (.dmg) et Windows (installeur .exe),
+# Build automatique à chaque tag v* (ex. v1.2.0) : macOS (.dmg), Windows (installeur .exe),
+# Linux (.deb, .rpm, AppImage) et paquet Python (.whl),
 # publiées dans une Release GitHub. Lançable aussi à la main (Actions > Release > Run workflow).
 name: Release
 
@@ -30,9 +31,9 @@ jobs:
       # certificat de test pour les tags « -test » et les lancements manuels.
       SIGNPATH_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || ((startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-test')) && 'release-signing' || 'test-signing') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -97,7 +98,7 @@ jobs:
       - name: Envoi d'AstroStack.exe non signé
         id: unsigned-app
         if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: signpath-unsigned-app
           path: dist/AstroStack/AstroStack.exe
@@ -164,7 +165,7 @@ jobs:
       - name: Envoi de l'installeur non signé
         id: unsigned-setup
         if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: signpath-unsigned-setup
           path: dist/AstroStack-Setup-*.exe
@@ -200,7 +201,7 @@ jobs:
             throw "L'installeur n'a pas une signature valide ($($sig.Status))."
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.platform }}
           path: |
@@ -208,20 +209,105 @@ jobs:
             dist/AstroStack-Setup-*.exe
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-latest
+    # Conteneur et non runner ubuntu-22.04 (retiré par GitHub en avril 2027) : une glibc ancienne
+    # (2.35) permet aux paquets de tourner sur Ubuntu 22.04, Debian 12 et les versions suivantes.
+    container: ubuntu:22.04
+    steps:
+      - name: Outils et bibliothèques Qt/X11 (embarquées par PyInstaller)
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git file binutils python3-pip \
+            libegl1 libgl1 libfontconfig1 libdbus-1-3 libglib2.0-0 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1
+
+      - uses: actions/checkout@v5
+
+      - name: Version du paquet
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then V="${GITHUB_REF_NAME#v}"; else V="dev-${GITHUB_SHA::7}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      # setup-python fournirait un Python compilé pour l'Ubuntu du runner, pas pour ce conteneur
+      - name: Python et dépendances
+        run: |
+          pip install uv
+          uv venv --managed-python --python 3.12 /opt/venv
+          VIRTUAL_ENV=/opt/venv uv pip install -r requirements.txt onnxruntime pyinstaller
+          echo /opt/venv/bin >> "$GITHUB_PATH"
+
+      - name: Compilation PyInstaller
+        run: |
+          python packaging/make_icons.py
+          pyinstaller --noconfirm packaging/astrostack.spec
+
+      - name: Paquets .deb, .rpm et AppImage
+        run: packaging/linux/build_packages.sh "${{ steps.version.outputs.version }}"
+
+      - name: Paquet Python (.whl)
+        run: uv build --wheel
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-x86_64
+          path: |
+            dist/AstroStack-*-linux-x86_64.*
+            dist/*.whl
+          if-no-files-found: error
+
+  # installation puis démarrage dans des systèmes vierges : détecte une dépendance oubliée
+  linux-test:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:latest", "debian:12", "fedora:latest"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-x86_64
+          path: dist
+
+      - name: Installation (.deb)
+        if: ${{ !startsWith(matrix.image, 'fedora') }}
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./dist/*.deb xvfb
+
+      - name: Installation (.rpm)
+        if: startsWith(matrix.image, 'fedora')
+        run: dnf install -y ./dist/*.rpm xorg-x11-server-Xvfb
+
+      - name: Démarrage du paquet installé et de l'AppImage
+        run: |
+          bash packaging/linux/smoke_test.sh astrostack
+          chmod +x dist/*.AppImage
+          # pas de FUSE dans un conteneur
+          APPIMAGE_EXTRACT_AND_RUN=1 bash packaging/linux/smoke_test.sh ./dist/*.AppImage
+
   release:
-    needs: build
+    needs: [build, linux-test]
     # tags de test (contenant « -test ») : artefacts seulement, pas de Release
     if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref, '-test')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: artifacts
           # uniquement les paquets finaux (pas les artefacts signpath-unsigned-*)
-          pattern: "{macos,windows}-*"
+          pattern: "{macos,windows,linux}-*"
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
           generate_release_notes: true

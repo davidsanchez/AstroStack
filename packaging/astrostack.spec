@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Build PyInstaller d'AstroStack (macOS : AstroStack.app ; Windows : dossier AstroStack/).
+"""Build PyInstaller d'AstroStack (macOS : AstroStack.app ; Windows et Linux : dossier AstroStack/).
 
 Lancer depuis la racine du dépôt :  pyinstaller --noconfirm packaging/astrostack.spec
 Les icônes sont générées par packaging/make_icons.py (dossier packaging/build).

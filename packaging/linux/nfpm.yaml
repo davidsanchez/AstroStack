@@ -1,0 +1,44 @@
+# Paquets .deb et .rpm (nfpm). Lancé par build_packages.sh, depuis la racine du dépôt.
+name: astrostack
+arch: amd64
+platform: linux
+version: "${PKG_VERSION}"
+version_schema: none
+section: graphics
+maintainer: "David Sanchez <david.andre.sanchez@gmail.com>"
+homepage: https://github.com/davidsanchez/AstroStack
+license: GPL-3.0
+description: |-
+  Empilement de paysages de nuit
+  Aligne les étoiles et garde l'avant-plan fixe : lecture RAW, darks, flats,
+  masque au pinceau ou automatique, suppression des étoiles.
+contents:
+  - src: dist/AstroStack
+    dst: /opt/astrostack
+    type: tree
+  - src: /opt/astrostack/AstroStack
+    dst: /usr/bin/astrostack
+    type: symlink
+  - src: packaging/linux/astrostack.desktop
+    dst: /usr/share/applications/astrostack.desktop
+  - src: packaging/build/hicolor
+    dst: /usr/share/icons/hicolor
+    type: tree
+  - src: LICENSE
+    dst: /usr/share/doc/astrostack/copyright
+# Seulement ce que PyInstaller n'embarque pas (glibc, pilotes graphiques, base X11).
+overrides:
+  deb:
+    depends: [libc6 (>= 2.35), libegl1, libgl1, libx11-6, libxcb1, libfontconfig1, xdg-utils]
+  rpm:
+    # par nom de bibliothèque : valable pour Fedora comme pour openSUSE
+    depends:
+      - libc.so.6(GLIBC_2.35)(64bit)
+      - libEGL.so.1()(64bit)
+      - libGL.so.1()(64bit)
+      - libX11.so.6()(64bit)
+      - libxcb.so.1()(64bit)
+      - libfontconfig.so.1()(64bit)
+      - xdg-utils
+rpm:
+  group: Applications/Multimedia
