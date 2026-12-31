@@ -41,7 +41,6 @@ EN = {
     "ERREUR : ": "ERROR: ",
     "ERREUR correction PL : {e}": "LP correction ERROR: {e}",
     "ERREUR lecture de la référence pour le masque ML : {exc}": "Error reading the reference for the ML mask: {exc}",
-    "ERREUR lecture référence : {exc}": "Error reading reference: {exc}",
     "Efface la zone bleue d'exclusion PL. Le masque d'alignement (rouge) n'est pas modifié.": "Clears the blue LP exclusion area. The (red) alignment mask is not changed.",
     "Efface tout le masque peint (le masque bleu PL n'est pas touché)": "Clears the whole painted mask (the blue LP mask is not touched)",
     "Effacer zone bleue": "Clear blue area",
@@ -280,4 +279,7 @@ EN = {
     "ERREUR téléchargement du modèle : {e}": "ERROR downloading the model: {e}",
     "Masque automatique non téléchargé : nouvel essai au prochain lancement.": "Auto mask not downloaded: will retry at next launch.",
     "Le modèle du masque automatique n'a pas pu être téléchargé.\n\nVérifiez la connexion Internet, puis réessayez. Le masque peut aussi être peint au pinceau.": "The auto mask model could not be downloaded.\n\nCheck the Internet connection and try again. The mask can also be painted with the brush.",
+    "Image illisible : elle sera ignorée.": "Unreadable image: it will be skipped.",
+    "⚠ Image illisible, ignorée : {name} — {exc}": "⚠ Unreadable image, skipped: {name} — {exc}",
+    "{n} fichier(s) illisible(s) ignoré(s)": "{n} unreadable file(s) skipped",
 }

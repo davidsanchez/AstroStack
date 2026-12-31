@@ -305,6 +305,7 @@ class MainWindow(QMainWindow):
 
         self._lights: list[str] = []
         self._ref_idx: int | None = None  # None = image du milieu par défaut ; set par clic dans la liste
+        self._bad_lights: set[str] = set()   # images illisibles : ignorées, jamais choisies comme référence
         self._ref_error: str | None = None   # échec de lecture de la référence courante
         self._ref_cache = None  # ((chemin, date), image) — évite de re-décoder la référence RAW
         self._darks: list[str] = []
@@ -1057,6 +1058,8 @@ class MainWindow(QMainWindow):
         lst.addItem(item)
         lst.setItemWidget(item, w)
         backing.append(path)
+        if backing is self._lights:
+            self._bad_lights.discard(path)   # fichier ajouté de nouveau : nouvel essai
 
     def _remove_item(self, lst: QListWidget, backing: list[str], item: QListWidgetItem) -> None:
         row = lst.row(item)
@@ -1144,9 +1147,10 @@ class MainWindow(QMainWindow):
     def _ref_index(self) -> int:
         if not self._lights:
             return 0
-        if self._ref_idx is None:
-            return len(self._lights) // 2  # défaut : image du milieu
-        return min(self._ref_idx, len(self._lights) - 1)
+        # défaut : image du milieu
+        idx = len(self._lights) // 2 if self._ref_idx is None else min(self._ref_idx, len(self._lights) - 1)
+        good = [i for i, p in enumerate(self._lights) if p not in self._bad_lights]
+        return min(good, key=lambda i: (abs(i - idx), i)) if good else idx
 
     def _highlight_ref(self) -> None:
         """Met en gras la ligne de la référence dans la liste des images."""
@@ -1157,10 +1161,15 @@ class MainWindow(QMainWindow):
             if w is None:
                 continue
             lab = w.findChild(QLabel, "name")
+            path = it.data(Qt.UserRole)
+            bad = path in self._bad_lights
+            w.setToolTip(path + ("\n" + t("Image illisible : elle sera ignorée.") if bad else ""))
             if lab is not None:
                 f = lab.font()
-                f.setBold(r == idx)
+                f.setBold(r == idx and not bad)
+                f.setStrikeOut(bad)
                 lab.setFont(f)
+                lab.setEnabled(not bad)
             dot = w.findChild(QLabel, "refdot")
             if dot is not None:
                 dot.setStyleSheet("color: #3ddc84; font-size: 13px;" if r == idx else "color: transparent; font-size: 13px;")
@@ -1173,6 +1182,7 @@ class MainWindow(QMainWindow):
         if row == self._ref_index() and self.mask_editor.has_image():
             return   # déjà la référence : ne pas effacer le masque peint
         self._ref_idx = row
+        self._bad_lights.discard(self._lights[row])   # clic sur une image ignorée : nouvel essai
         idx = self._ref_index()
         self._log(
             t("Référence changée par clic : {name} (#{i}/{n}) — aperçu rechargé, masque réinitialisé.").format(
@@ -1199,8 +1209,13 @@ class MainWindow(QMainWindow):
         try:
             img = self._load_ref_linear(self._lights[idx]).astype("float32")
         except Exception as exc:
-            self._log(t("ERREUR lecture référence : {exc}").format(exc=exc))
             name = os.path.basename(self._lights[idx])
+            self._log(t("⚠ Image illisible, ignorée : {name} — {exc}").format(name=name, exc=exc))
+            self._bad_lights.add(self._lights[idx])
+            if any(p not in self._bad_lights for p in self._lights):
+                self._load_reference_preview(force=True)   # l'image lisible la plus proche prend le relais
+                return
+            self._highlight_ref()
             self.mask_editor.clear_image()   # ne pas laisser l'aperçu d'une autre image
             self.ref_empty.set_text(
                 t("Impossible de lire {name}").format(name=name),
@@ -2263,7 +2278,13 @@ class MainWindow(QMainWindow):
         self._fit_result()
         if self.btn_star.isChecked():
             self._on_star_source_changed()   # recharge le nouveau résultat dans le mode étoiles
-        self._status(t("Terminé : {f}").format(f=os.path.basename(self._last_out or "")), "ok")
+        done = t("Terminé : {f}").format(f=os.path.basename(self._last_out or ""))
+        skipped = self._meta.get("skipped") or []
+        if skipped:
+            done = t("{n} fichier(s) illisible(s) ignoré(s)").format(n=len(skipped)) + " — " + done
+            self._bad_lights.update(p for p in skipped if p in self._lights)
+            self._highlight_ref()
+        self._status(done, "ok")
         self._log(t("Terminé ! TIFF 16 bits + aperçu PNG + masque PNG écrits dans le dossier de sortie."))
 
     def _lp_feather_value(self):
@@ -2286,7 +2307,13 @@ class MainWindow(QMainWindow):
         # masque PL calculé sur la RÉFÉRENCE (même image que le masque affiché), pas sur le stack
         import cv2 as _cv2
 
-        ref_img = self._load_ref_linear(self._lights[self._ref_index()]).astype("float32")
+        try:
+            ref_img = self._load_ref_linear(self._lights[self._ref_index()]).astype("float32")
+        except Exception as exc:  # noqa: BLE001
+            msg = t("Impossible de lire {name}").format(name=os.path.basename(self._lights[self._ref_index()]))
+            self._log(f"{msg} — {exc}")
+            QMessageBox.warning(self, t("Correction PL"), f"{msg}\n\n{exc}")
+            return
         if ref_img.ndim == 2:
             ref_img = np.stack([ref_img] * 3, axis=-1)
         if ref_img.shape[:2] != img.shape[:2]:
@@ -2478,6 +2505,7 @@ class MainWindow(QMainWindow):
             scroll.horizontalScrollBar().setValue(0)
             scroll.verticalScrollBar().setValue(0)
         self._ref_error = None
+        self._bad_lights.clear()
         self.ref_empty.set_text(*self._ref_empty_texts)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)

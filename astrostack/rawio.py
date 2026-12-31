@@ -66,6 +66,26 @@ def _map_ordered(fn, items, workers: int):
             yield from ex.map(fn, items[start:start + workers])
 
 
+def _map_readable(fn, paths, workers: int, on_error=None):
+    """(chemin, fn(chemin)) pour chaque fichier, dans l'ordre. Un fichier illisible est signalé à
+    on_error(chemin, exception) et sauté ; sans on_error, l'exception remonte."""
+    def _try(p):
+        try:
+            return fn(p), None
+        except MemoryError:   # manque de mémoire : le fichier n'y est pour rien
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if on_error is None:
+                raise
+            return None, exc
+
+    for p, (res, exc) in zip(paths, _map_ordered(_try, paths, workers)):
+        if exc is not None:
+            on_error(p, exc)
+        else:
+            yield p, res
+
+
 def load_raw_linear(path: str, half: bool = False, chrono=None, demosaic: str | None = None) -> np.ndarray:
     """Charge un fichier RAW et le dématricise en RGB linéaire 16 bits (uint16 HxWx3).
 
@@ -127,7 +147,10 @@ def load_image_linear(path: str, half: bool = False, chrono=None, demosaic: str 
     if ext in RAW_EXTS:
         return load_raw_linear(path, half=half, chrono=chrono, demosaic=demosaic)
     with measure(chrono, "lecture TIFF/PNG"):
-        return load_std_linear(path)
+        img = load_std_linear(path)
+    if img.ndim != 3 or img.shape[2] != 3 or img.size == 0:
+        raise ValueError(f"format d'image non géré (dimensions {img.shape})")
+    return img
 
 
 def is_raw(path: str) -> bool:
@@ -159,10 +182,12 @@ def _black_full(pattern: np.ndarray, black: np.ndarray, shape: tuple[int, int]) 
     return np.tile(m, reps)[: shape[0], : shape[1]].astype(np.float32)
 
 
-def build_bayer_master(paths: list[str], kind: str, target_shape=None, progress_cb=None, workers: int = 1):
+def build_bayer_master(paths: list[str], kind: str, target_shape=None, progress_cb=None, workers: int = 1,
+                        on_error=None):
     """Moyenne de plusieurs Bayers bruts -> (master float32 HxW, pattern, black).
 
     Toutes les images sont redimensionnées sur target_shape si besoin.
+    on_error(chemin, exception) : fichiers illisibles sautés (None si aucun n'est lisible).
     """
     if not paths:
         return None
@@ -175,13 +200,15 @@ def build_bayer_master(paths: list[str], kind: str, target_shape=None, progress_
         return bayer, pat, blk
 
     acc = None
+    count = 0
     pattern = black = None
-    for i, (bayer, pat, blk) in enumerate(_map_ordered(_one, paths, workers)):
+    for path, (bayer, pat, blk) in _map_readable(_one, paths, workers, on_error):
         if progress_cb:
-            progress_cb(0, i, len(paths), f"Master {kind} (Bayer brut) : {os.path.basename(paths[i])}")
+            progress_cb(0, count, len(paths), f"Master {kind} (Bayer brut) : {os.path.basename(path)}")
+        count += 1
         acc = bayer.astype(np.float32) if acc is None else acc + bayer  # même ordre que la version séquentielle
         pattern, black = pat, blk
-    return acc / len(paths), pattern, black
+    return (acc / count, pattern, black) if count else None
 
 
 def load_raw_calibrated_bayer(path, master_dark=None, master_bias=None, master_flat=None, half=False, chrono=None,
@@ -272,27 +299,31 @@ def _resize_like(img: np.ndarray, ref_shape: tuple[int, int]) -> np.ndarray:
     return img
 
 
-def build_master(paths: list[str], label: str = "", progress_cb=None, target_shape=None, workers: int = 1) -> np.ndarray | None:
+def build_master(paths: list[str], label: str = "", progress_cb=None, target_shape=None, workers: int = 1,
+                 on_error=None) -> np.ndarray | None:
     """Moyenne de plusieurs images (dark / flat / bias) -> master float32 HxWx3.
 
     Toutes les images sont redimensionnées sur `target_shape` (ou sur la 1ère image si
     non fourni) : aucun crash si des fichiers de tailles différentes sont mélangés.
+    on_error(chemin, exception) : fichiers illisibles sautés (None si aucun n'est lisible).
     """
     if not paths:
         return None
     import cv2
 
     acc = None
+    count = 0
     ref_shape = target_shape
-    for i, img in enumerate(_map_ordered(lambda p: load_image_linear(p).astype(np.float32), paths, workers)):
+    for path, img in _map_readable(lambda p: load_image_linear(p).astype(np.float32), paths, workers, on_error):
         if progress_cb:
-            progress_cb(0, i, len(paths), f"Master {label or 'calibration'} : {os.path.basename(paths[i])}")
+            progress_cb(0, count, len(paths), f"Master {label or 'calibration'} : {os.path.basename(path)}")
+        count += 1
         if ref_shape is None:
             ref_shape = img.shape[:2]
         if img.shape[:2] != tuple(ref_shape):
             img = cv2.resize(img, (ref_shape[1], ref_shape[0]), interpolation=cv2.INTER_AREA)
         acc = img if acc is None else acc + img
-    return acc / len(paths)
+    return acc / count if count else None
 
 
 def calibrate(
