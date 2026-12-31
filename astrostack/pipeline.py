@@ -62,6 +62,10 @@ class CancelledError(RuntimeError):
     """Levée quand l'utilisateur demande l'annulation (paramètre should_cancel)."""
 
 
+class UnreadableImage(RuntimeError):
+    """Une image n'a pas pu être lue ; elle est ignorée si d'autres restent."""
+
+
 def run_pipeline(
     lights: list[str],
     darks: list[str] | None = None,
@@ -98,6 +102,10 @@ def run_pipeline(
     fg_chroma: float = 0.0,
 ) -> np.ndarray:
     """Exécute tout le pipeline. Retourne l'image résultat float32 HxWx3 (0..65535).
+
+    Une image illisible (pose ou calibration) est ignorée et signalée par progress_cb ; si c'est
+    la référence, la pose lisible la plus proche la remplace. Erreur seulement si aucune pose
+    n'est lisible. meta_out["skipped"] donne la liste des fichiers ignorés.
 
     lights      : liste de fichiers (RAW CR2/DNG/... ou TIFF/PNG) ; lights[ref_index] = référence
                   (défaut 0 = la 1ère ; l'UI met l'index du milieu).
@@ -151,44 +159,79 @@ def run_pipeline(
     align_chrono = Chrono()  # sous-étapes de l'alignement (cumulées sur les images)
     if not (0 <= ref_index < len(lights)):
         ref_index = 0
-    ref_path = lights[ref_index]
+    skipped: list[str] = []
+    if meta_out is not None:
+        meta_out["skipped"] = skipped
 
-    # --- image de référence (lights[ref_index]) ---
-    cb(0, 0, len(lights), f"Chargement de la référence ({os.path.basename(ref_path)})…")
+    def skip(path: str, exc: Exception, kind: str = "Image") -> None:
+        """Signale un fichier illisible (une seule fois)."""
+        if path not in skipped:
+            skipped.append(path)
+            cb(0, 0, 0, f"⚠ {kind} illisible, fichier ignoré : {os.path.basename(path)} — {exc}")
+
     # --- masters de calibration ---
     # Si la référence et tous les fichiers de calibration sont des RAW :
     # on calibre SUR LE BAYER BRUT (dark/bias/flat avant dématriçage) — plus correct.
     # Sinon (TIFF/PNG, ou calibration non RAW) : calibration post-dématriçage en RGB.
     calib_files = (darks or []) + (flats or []) + (biases or [])
-    use_bayer = is_raw(ref_path) and all(is_raw(p) for p in calib_files)
     master_dark = master_bias = master_flat = None
     bayer_dark = bayer_bias = bayer_flat = None
-    # mode rapide : RAW à demi-taille quand la résolution de travail est <= 50 %
-    # (seul le décodage RAW sait produire la demi-taille ; TIFF/PNG restent pleine taille)
-    half = bool(fast) and scale <= 0.5 and is_raw(ref_path)
     ref_pre = None  # référence décodée UNE seule fois (calibration post-dématriçage)
     ref_shape = None
-    if not use_bayer:
+    # --- image de référence : lights[ref_index], sinon la pose lisible la plus proche ---
+    wanted = ref_index
+    for j in sorted(range(len(lights)), key=lambda k: (abs(k - wanted), k)):
+        ref_index, ref_path = j, lights[j]
+        cb(0, 0, len(lights), f"Chargement de la référence ({os.path.basename(ref_path)})…")
+        use_bayer = is_raw(ref_path) and all(is_raw(p) for p in calib_files)
+        # mode rapide : RAW à demi-taille quand la résolution de travail est <= 50 %
+        # (seul le décodage RAW sait produire la demi-taille ; TIFF/PNG restent pleine taille)
+        half = bool(fast) and scale <= 0.5 and is_raw(ref_path)
         try:
-            ref_pre = load_image_linear(ref_path, half=half, chrono=chrono, demosaic=dm)
-        except Exception as exc:
-            raise RuntimeError(f"Impossible de lire la référence {ref_path} : {exc}") from exc
-        ref_shape = ref_pre.shape[:2]
+            if use_bayer:
+                target = load_bayer(ref_path)[0].shape  # taille du Bayer de la référence
+            else:
+                ref_pre = load_image_linear(ref_path, half=half, chrono=chrono, demosaic=dm)
+                ref_shape = ref_pre.shape[:2]
+            break
+        except MemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            skip(ref_path, exc)
+    else:
+        raise UnreadableImage("Aucune des images à empiler n'a pu être lue.")
+    if ref_index != wanted:
+        cb(0, 0, 0, f"Nouvelle référence : {os.path.basename(ref_path)}")
+
+    def skip_calib(kind: str):
+        return lambda path, exc: skip(path, exc, kind)
+
     if use_bayer:
-        target = load_bayer(ref_path)[0].shape  # taille du Bayer de la référence
         with chrono.measure("masters Bayer (dark / bias / flat)"):
             if darks:
-                bayer_dark = build_bayer_master(darks, "dark", target, cb, workers=load_threads)
+                bayer_dark = build_bayer_master(darks, "dark", target, cb, workers=load_threads,
+                                                on_error=skip_calib("Dark"))
             if biases:
-                bayer_bias = build_bayer_master(biases, "bias", target, cb, workers=load_threads)
+                bayer_bias = build_bayer_master(biases, "bias", target, cb, workers=load_threads,
+                                                on_error=skip_calib("Bias"))
             if flats:
-                bayer_flat = build_bayer_master(flats, "flat", target, cb, workers=load_threads)
+                bayer_flat = build_bayer_master(flats, "flat", target, cb, workers=load_threads,
+                                                on_error=skip_calib("Flat"))
         cb(0, 0, 1, "Calibration sur Bayer brut (dark/bias/flat soustraits avant dématriçage)")
     else:
         with chrono.measure("masters RGB (dark / bias / flat)"):
-            master_dark = build_master(darks or [], "dark", cb, target_shape=ref_shape, workers=load_threads)
-            master_bias = build_master(biases or [], "bias", cb, target_shape=ref_shape, workers=load_threads)
-            master_flat = build_master(flats or [], "flat", cb, target_shape=ref_shape, workers=load_threads)
+            master_dark = build_master(darks or [], "dark", cb, target_shape=ref_shape, workers=load_threads,
+                                       on_error=skip_calib("Dark"))
+            master_bias = build_master(biases or [], "bias", cb, target_shape=ref_shape, workers=load_threads,
+                                       on_error=skip_calib("Bias"))
+            master_flat = build_master(flats or [], "flat", cb, target_shape=ref_shape, workers=load_threads,
+                                       on_error=skip_calib("Flat"))
+
+    for kind, paths, master in (("dark", darks, bayer_dark if use_bayer else master_dark),
+                                ("bias", biases, bayer_bias if use_bayer else master_bias),
+                                ("flat", flats, bayer_flat if use_bayer else master_flat)):
+        if paths and master is None:
+            cb(0, 0, 0, f"⚠ Aucun fichier {kind} lisible : empilement sans correction {kind}.")
 
     # masters post-dématriçage, construits à la demande uniquement si le repli en a besoin
     # (chemin Bayer dont l'écriture in-place a échoué) : sans eux, l'image n'était pas calibrée
@@ -199,20 +242,24 @@ def run_pipeline(
         with fallback_lock:
             if not fallback_masters:
                 with chrono.measure("masters RGB (repli)"):
+                    def ignore(_path, _exc):   # déjà signalé à la construction des masters Bayer
+                        pass
+
                     fallback_masters.append((
-                        build_master(darks or [], "dark"),
-                        build_master(biases or [], "bias"),
-                        build_master(flats or [], "flat"),
+                        build_master(darks or [], "dark", on_error=ignore),
+                        build_master(biases or [], "bias", on_error=ignore),
+                        build_master(flats or [], "flat", on_error=ignore),
                     ))
             return fallback_masters[0]
 
     def load_light(path: str) -> np.ndarray:
         """Charge une light calibrée (Bayer si possible, sinon RGB post-dématriçage)."""
         if use_bayer:
-            img = load_raw_calibrated_bayer(path, bayer_dark, bayer_bias, bayer_flat, half=half, chrono=chrono,
-                                            demosaic=dm)
-            if img is not None:
-                return img
+            if is_raw(path):   # un TIFF/PNG mêlé aux RAW passe par le repli ci-dessous
+                img = load_raw_calibrated_bayer(path, bayer_dark, bayer_bias, bayer_flat, half=half,
+                                                chrono=chrono, demosaic=dm)
+                if img is not None:
+                    return img
             # repli : calibration post-dématriçage avec les masters RGB
             md, mb, mf = _fallback_masters()
             rgb = load_image_linear(path, half=half, chrono=chrono, demosaic=dm)
@@ -273,14 +320,17 @@ def run_pipeline(
     # v1.2.1 : lecture de l'image suivante en arrière-plan (lecture disque / décodage RAW)
     loader = ThreadPoolExecutor(max_workers=load_threads)
     pending: dict[int, object] = {}
+    bad: set[int] = set()  # poses illisibles, exclues de l'empilement
 
     def _load_work(i: int) -> np.ndarray:
         try:
             img_lin = load_light(lights[i])
             with chrono.measure("conversion float32"):
                 img = np.asarray(img_lin, dtype=np.float32)
+        except MemoryError:
+            raise
         except Exception as exc:
-            raise RuntimeError(f"Impossible de lire {lights[i]} : {exc}") from exc
+            raise UnreadableImage(str(exc)) from exc
         if img.shape[:2] != wh:  # tailles différentes (autre appareil, JPEG, etc.) -> on redimensionne
             img = cv2.resize(img, (wh[1], wh[0]), interpolation=cv2.INTER_AREA)
         return img
@@ -288,7 +338,7 @@ def run_pipeline(
     def prefetch(i: int) -> None:
         """Lance la lecture des images i, i+1, … (jusqu'à load_threads en attente)."""
         for j in range(i, i + load_threads):
-            if (0 <= j < n and j not in cache and j not in pending and len(pending) < load_threads
+            if (0 <= j < n and j not in bad and j not in cache and j not in pending and len(pending) < load_threads
                     and cache_bytes < CACHE_MAX_BYTES):
                 pending[j] = loader.submit(_load_work, j)
 
@@ -318,7 +368,12 @@ def run_pipeline(
         if should_cancel is not None and should_cancel():
             raise CancelledError("Annulation demandée par l'utilisateur.")
         t_get = time.perf_counter()
-        img = get_frame(i)
+        try:
+            img = get_frame(i)
+        except UnreadableImage as exc:
+            bad.add(i)
+            skip(lights[i], exc)
+            continue
         t_dec = time.perf_counter() - t_get
         g = luminance(img)
         cb(1, i, n, f"Alignement {i + 1}/{n} : {os.path.basename(lights[i])} en cours…")
@@ -343,8 +398,11 @@ def run_pipeline(
     phases.mark("alignement")
     cb(2, n, n, f"Temps d'alignement (cumulés sur les images) — {align_chrono.summary()}")
     # --- empilement ---
+    good = [i for i in range(n) if i not in bad]
+    if skipped:
+        cb(2, 0, 0, f"⚠ {len(skipped)} fichier(s) illisible(s) ignoré(s) ; {len(good)} image(s) empilée(s) sur {n}.")
     try:
-        result = stack_frames(get_frame, transforms, fg_stack, mode=mode, kappa=kappa, progress_cb=cb,
+        result = stack_frames(lambda k: get_frame(good[k]), [transforms[i] for i in good], fg_stack, mode=mode, kappa=kappa, progress_cb=cb,
                               fast=bool(fast))
     finally:
         loader.shutdown(wait=False, cancel_futures=True)

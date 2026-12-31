@@ -4,8 +4,11 @@
 - FileList : liste de fichiers qui dit quand elle est vide.
 - Segmented : choix entre deux modes, dont l'actif reste visible.
 - StatusLabel : état courant sur une ligne (info, ok, erreur).
+- PathLabel : chemin de dossier raccourci à la largeur disponible.
 - EmptyState : page affichée à la place d'un aperçu absent.
 """
+import os
+
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
@@ -144,6 +147,50 @@ class StatusLabel(QLabel):
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
         self._elide()
+
+    def sizeHint(self) -> QSize:
+        return QSize(100, self.fontMetrics().height() + 4)
+
+
+class PathLabel(QLabel):
+    """Chemin sur une ligne, raccourci par la gauche (« …/parent/dossier ») pour garder la fin,
+    la plus parlante. N'élargit jamais son conteneur ; le chemin complet est dans l'infobulle."""
+
+    def __init__(self, path: str = "", parent=None):
+        super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._path = ""
+        self.set_path(path)
+
+    def set_path(self, path: str) -> None:
+        self._path = path
+        self.setToolTip(path)
+        self._elide()
+
+    def path(self) -> str:
+        return self._path
+
+    def _elide(self) -> None:
+        fm, width = self.fontMetrics(), max(20, self.width() - 2)
+        full = os.path.normpath(self._path) if self._path else ""
+        home = os.path.expanduser("~")
+        if full == home or full.startswith(home.rstrip(os.sep) + os.sep):
+            full = "~" + full[len(home.rstrip(os.sep)):]
+        text = full
+        parts = full.split(os.sep)
+        while fm.horizontalAdvance(text) > width and len(parts) > 1:
+            parts.pop(0)
+            text = "…" + os.sep + os.sep.join(parts)
+        # le nom du dossier seul est encore trop long : on coupe en son milieu
+        self.setText(fm.elidedText(text, Qt.ElideMiddle, width))
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        self._elide()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(20, self.fontMetrics().height() + 4)
 
     def sizeHint(self) -> QSize:
         return QSize(100, self.fontMetrics().height() + 4)

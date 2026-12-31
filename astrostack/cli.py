@@ -188,7 +188,15 @@ def main(argv=None) -> None:
     elif args.auto_mask != "none":
         import cv2
 
-        img = load_image_linear(lights[0]).astype(np.float32)
+        img = None
+        for src in lights:   # première image lisible
+            try:
+                img = load_image_linear(src).astype(np.float32)
+                break
+            except Exception as exc:  # noqa: BLE001
+                print(f"⚠ Image illisible, ignorée pour le masque : {src} — {exc}", flush=True)
+        if img is None:
+            p.error("aucun light lisible")
         h, w = img.shape[:2]
         s = min(1.0, args.mask_max_side / max(h, w))  # résolution de travail réglable (défaut 2000 px)
         if s < 1.0:
@@ -207,7 +215,7 @@ def main(argv=None) -> None:
         else:
             lum = (0.2126 * u8[..., 0] + 0.7152 * u8[..., 1] + 0.0722 * u8[..., 2]).astype(np.uint8)
             mask = np.where(lum <= 40, 255, 0).astype(np.uint8)
-        print(f"Masque auto ({args.auto_mask}) généré depuis {lights[0]}", flush=True)
+        print(f"Masque auto ({args.auto_mask}) généré depuis {src}", flush=True)
 
     def cb(stage, i, n, msg):
         print(f"[étape {stage}] {i}/{n} {msg}", flush=True)

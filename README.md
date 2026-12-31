@@ -10,8 +10,8 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
   quand les lights et les darks sont des RAW, la soustraction se fait **sur le Bayer brut, avant
   dématriçage** (via `raw_image_visible`), avec gestion du black level par canal ;
 - **masque ML (ONNX)** comme SharpStacker : bouton « Masque ML (ONNX) » qui segmente le ciel avec un
-  SegFormer-B0 ADE20K en ONNX (téléchargé automatiquement depuis Hugging Face, ~14 Mo, mis en cache
-  dans `~/.astrostack/`) — **probabilité softmax du canal « sky » remontée en cubique + lissée** (bords
+  SegFormer-B0 ADE20K en ONNX (4,4 Mo, téléchargé automatiquement depuis Hugging Face au premier lancement,
+  sans bloquer l'application, vérifié puis gardé dans `~/.astrostack/`) — **probabilité softmax du canal « sky » remontée en cubique + lissée** (bords
   nets, sans blocs) — le masque reste **éditable au pinceau** (repeinture, gomme, seuil, inverser) ;
   en CLI : `--auto-mask ml` (nécessite `pip install onnxruntime`, extra `ml`) ;
 - **sigma clipping** pour rejeter avions, satellites, lucioles ;
@@ -223,6 +223,7 @@ Le détail de chaque version est dans [CHANGELOG.md](CHANGELOG.md).
 
 ## Limites connues et pistes d'évolution
 
+- Le modèle du masque ML n'est pas livré avec AstroStack et ne suit pas sa licence GPL-3.0 : il dérive de [SegFormer (NVIDIA)](https://github.com/NVlabs/SegFormer), dont la licence limite l'usage à un cadre non commercial.
 - Si la référence est un RAW mais qu'un fichier de calibration est un TIFF/PNG, tout repasse en calibration post-dématriçage (log : message explicite).
 - Le masque ML segmente la classe « sky » d'ADE20K (indice 2) : sur des scènes de nuit très sombres, prévoir à retoucher au pinceau (c'est fait pour). Modèle surchargeable via `ASTROSTACK_ONNX_MODEL` / `ASTROSTACK_ONNX_URL`.
 - Pas encore de : mode comète, star trails, export FITS. Le CLI est pensé pour ça.

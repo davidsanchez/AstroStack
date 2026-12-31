@@ -57,6 +57,19 @@ jobs:
       - name: Compilation PyInstaller
         run: pyinstaller --noconfirm packaging/astrostack.spec
 
+      # l'application empaquetée sait-elle télécharger (certificats HTTPS) et exécuter le modèle ?
+      - name: Téléchargement du modèle ONNX (macOS)
+        if: runner.os == 'macOS'
+        run: dist/AstroStack.app/Contents/MacOS/AstroStack --check-model
+
+      - name: Téléchargement du modèle ONNX (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # application fenêtrée : il faut l'attendre explicitement pour lire son code de sortie
+          $p = Start-Process dist\AstroStack\AstroStack.exe -ArgumentList '--check-model' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Modèle ONNX : échec (code $($p.ExitCode))." }
+
       - name: Paquet macOS (.dmg)
         if: runner.os == 'macOS'
         run: |
@@ -286,6 +299,9 @@ jobs:
       - name: Installation (.rpm)
         if: startsWith(matrix.image, 'fedora')
         run: dnf install -y ./dist/*.rpm xorg-x11-server-Xvfb
+
+      - name: Téléchargement du modèle ONNX
+        run: astrostack --check-model
 
       - name: Démarrage du paquet installé et de l'AppImage
         run: |

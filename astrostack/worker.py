@@ -1,5 +1,7 @@
 """Thread de calcul : lance le pipeline hors de l'interface (annulable, avec progression)."""
-from PySide6.QtCore import QThread, Signal
+import threading
+
+from PySide6.QtCore import QObject, QThread, Signal
 
 from .pipeline import run_pipeline
 
@@ -66,3 +68,51 @@ class StarWorker(QThread):
             self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(f"{type(exc).__name__} : {exc}")
+
+
+class ModelDownloader(QObject):
+    """Télécharge le modèle du masque automatique sans bloquer l'interface.
+
+    Thread Python « daemon » plutôt que QThread : une connexion qui ne répond pas ne retarde pas
+    la fermeture de l'application.
+    """
+
+    progressed = Signal(int, int)   # octets reçus, total (0 = inconnu)
+    done = Signal()
+    failed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cancel = False
+        self._running = False
+
+    def is_running(self) -> bool:
+        return self._running
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running, self._cancel = True, False
+        threading.Thread(target=self._run, name="model-download", daemon=True).start()
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    def _run(self) -> None:
+        from .mlmask import DownloadCancelled, ensure_model
+
+        try:
+            ensure_model(bytes_cb=self.progressed.emit, should_cancel=lambda: self._cancel)
+            error = None
+        except DownloadCancelled:
+            self._running = False
+            return
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__} : {exc}"
+        self._running = False
+        if self._cancel:   # fenêtre fermée entre-temps
+            return
+        if error is None:
+            self.done.emit()
+        else:
+            self.failed.emit(error)
