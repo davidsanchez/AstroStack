@@ -1,8 +1,8 @@
 """Masque ML (ONNX) — comme le "ML generated mask" de SharpStacker, mais éditable à la main.
 
 Modèle par défaut : SegFormer-B0 fine-tuné sur ADE20K (512x512), en ONNX quantifié
-(~14 Mo), téléchargé depuis Hugging Face au premier usage puis mis en cache dans
-~/.astrostack/. La classe "sky" d'ADE20K est l'index 2.
+(4,4 Mo), téléchargé depuis Hugging Face au premier lancement de l'interface (ou au premier
+usage en CLI), vérifié par son empreinte, puis mis en cache dans ~/.astrostack/. La classe "sky" d'ADE20K est l'index 2.
 
 v0.4.0 : au lieu d'un argmax binaire remonté en NEAREST (qui donnait des "gros carrés"
 de 512 px), on prend la PROBABILITÉ softmax du canal ciel, remontée à la taille de
@@ -33,17 +33,23 @@ v0.9.0 : précision des détails fins et des avant-plans sombres.
 from __future__ import annotations
 
 import os
+import threading
 
 import numpy as np
 
+# révision figée : l'empreinte reste valable même si le dépôt du modèle change
 DEFAULT_MODEL_URL = (
-    "https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/main/onnx/model_quantized.onnx"
+    "https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/"
+    "8995d1749a9f7ce66ab50de82a1a53b8188ffde3/onnx/model_quantized.onnx"
 )
+MODEL_SHA256 = "9a98d6daf3d926869ab8cc4c2ed7374a2bc23b889bb7ca3b0915d15e3c4756bb"
+DOWNLOAD_TIMEOUT_S = 20  # sans réponse du serveur
 DEFAULT_MODEL_PATH = os.path.join(os.path.expanduser("~"), ".astrostack", "segformer-b0-ade20k.onnx")
 DEFAULT_SKY_CLASS = 2  # ADE20K : 0=wall, 1=building, 2=sky, ...
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
+_download_lock = threading.Lock()
 _session = None
 _session_path: str | None = None
 
@@ -56,21 +62,101 @@ def sky_class() -> int:
     return int(os.environ.get("ASTROSTACK_SKY_CLASS", DEFAULT_SKY_CLASS))
 
 
-def ensure_model(path: str | None = None, url: str | None = None, progress_cb=None) -> str:
-    """Retourne le chemin du modèle, en le téléchargeant si absent."""
-    path = path or model_path()
-    if os.path.exists(path) and os.path.getsize(path) > 0:
-        return path
-    url = url or os.environ.get("ASTROSTACK_ONNX_URL") or DEFAULT_MODEL_URL
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if progress_cb:
-        progress_cb(f"Téléchargement du modèle ONNX ({url})…")
+class DownloadCancelled(Exception):
+    """Téléchargement abandonné (fermeture de l'application)."""
+
+
+def model_ready() -> bool:
+    path = model_path()
+    return os.path.exists(path) and os.path.getsize(path) > 0
+
+
+def _ssl_context():
+    """Certificats du système ET de certifi : une application empaquetée (PyInstaller) ne trouve
+    pas toujours ceux du système, et un réseau d'entreprise a parfois les siens."""
+    import ssl
+
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+
+        ctx.load_verify_locations(certifi.where())
+    except (ImportError, OSError):
+        pass
+    return ctx
+
+
+def _download(url: str, sha256: str | None, bytes_cb=None, should_cancel=None) -> bytes:
+    """Contenu de `url`, vérifié (taille annoncée, puis empreinte si elle est connue)."""
+    import hashlib
     import urllib.request
 
-    tmp = path + ".part"
-    urllib.request.urlretrieve(url, tmp)
-    os.replace(tmp, path)
+    buf = bytearray()
+    ctx = _ssl_context() if url.lower().startswith("https:") else None
+    with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_S, context=ctx) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        while True:
+            if should_cancel and should_cancel():
+                raise DownloadCancelled()
+            chunk = resp.read(1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+            if bytes_cb:
+                bytes_cb(len(buf), total)
+    if not buf or (total and len(buf) != total):
+        raise OSError(f"téléchargement incomplet ({len(buf)} octets sur {total})")
+    if sha256 and hashlib.sha256(buf).hexdigest() != sha256:
+        raise OSError("fichier reçu différent du modèle attendu (empreinte SHA-256)")
+    return bytes(buf)
+
+
+def ensure_model(path: str | None = None, url: str | None = None, progress_cb=None,
+                 bytes_cb=None, should_cancel=None) -> str:
+    """Retourne le chemin du modèle, en le téléchargeant si absent.
+
+    `bytes_cb(reçus, total)` suit l'avancement (total = 0 si inconnu). Le fichier n'apparaît à sa
+    place qu'une fois complet et vérifié. Un second appel simultané attend la fin du premier.
+    """
+    import tempfile
+
+    path = os.path.abspath(path or model_path())
+    with _download_lock:
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return path
+        url = url or os.environ.get("ASTROSTACK_ONNX_URL") or DEFAULT_MODEL_URL
+        if progress_cb:
+            progress_cb(f"Téléchargement du modèle ONNX ({url})…")
+        data = _download(url, MODEL_SHA256 if url == DEFAULT_MODEL_URL else None,
+                         bytes_cb, should_cancel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(suffix=".part", dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
     return path
+
+
+def check_model() -> int:
+    """`AstroStack --check-model` : télécharge le modèle si besoin et l'exécute une fois.
+    Code de sortie 0 si tout va bien. Utilisé par la CI sur les applications empaquetées."""
+    import time
+    import traceback
+
+    for attempt in range(3):
+        try:
+            predict_sky_mask(np.zeros((64, 64, 3), np.uint8))
+            print(f"Modèle ONNX prêt : {model_path()}", flush=True)
+            return 0
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            if attempt < 2:
+                time.sleep(5)
+    return 1
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:

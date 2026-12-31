@@ -243,7 +243,7 @@ import os
 import sys
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, QSettings, QUrl
+from PySide6.QtCore import QEvent, Qt, QTimer, QSettings, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
@@ -278,8 +278,8 @@ from PySide6.QtWidgets import (
 
 from .maskwidget import MaskEditor
 from .theme import DARK_QSS
-from .widgets import CollapsibleBox, EmptyState, FileList, Segmented, StatusLabel
-from .worker import StackWorker, StarWorker
+from .widgets import CollapsibleBox, EmptyState, FileList, PathLabel, Segmented, StatusLabel
+from .worker import ModelDownloader, StackWorker, StarWorker
 from .preview import u16_to_qimage
 from .rawio import SUPPORTED_EXTS, list_image_files, load_image_linear
 from .zoomview import ZOOM_STEP, ResultCanvas, ZoomScroll
@@ -369,9 +369,7 @@ class MainWindow(QMainWindow):
         lay_box_out = QVBoxLayout(box_out)
         lay_out = QHBoxLayout()
         lay_box_out.addLayout(lay_out)
-        self.edit_out = QLabel(self._out_dir)
-        self.edit_out.setWordWrap(True)
-        self.edit_out.setToolTip(self._out_dir)
+        self.edit_out = PathLabel(self._out_dir)
         btn_browse = QPushButton(t("Choisir…"))
         btn_browse.setToolTip(t("Choisir le dossier où enregistrer le TIFF final et ses aperçus."))
         btn_browse.clicked.connect(self._browse_out)
@@ -445,7 +443,7 @@ class MainWindow(QMainWindow):
 
 
         btn_ml = QPushButton(t("Masque auto (ONNX)"))
-        btn_ml.setToolTip(t("Détecte le ciel avec un modèle ONNX (SegFormer ADE20K), téléchargé au premier usage. "
+        btn_ml.setToolTip(t("Détecte le ciel avec un modèle ONNX (SegFormer ADE20K), téléchargé au premier lancement. "
                             "Remplace le masque peint. Nécessite onnxruntime : pip install onnxruntime"))
         btn_ml.clicked.connect(self._ml_mask)
         lay_mask.addWidget(btn_ml)
@@ -983,6 +981,14 @@ class MainWindow(QMainWindow):
         sc_help.setContext(Qt.WindowShortcut)
         sc_help.activated.connect(self._show_shortcuts)
 
+        # modèle du masque automatique : téléchargé en arrière-plan (voir start_model_download)
+        self._model_dl = ModelDownloader(self)
+        self._model_dl.progressed.connect(self._on_model_progress)
+        self._model_dl.done.connect(self._on_model_done)
+        self._model_dl.failed.connect(self._on_model_failed)
+        self._model_pending = None   # masque demandé pendant le téléchargement
+        self._model_status_prev = {}
+
         central.setFocusPolicy(Qt.ClickFocus)   # pas de bouton entouré au démarrage
         central.setFocus()
         self._refresh_actions()
@@ -992,6 +998,7 @@ class MainWindow(QMainWindow):
     # ---------- persistance ----------
     def closeEvent(self, ev) -> None:
         self._zoom_views_ready = False
+        self._model_dl.cancel()
         SETTINGS.setValue("geometry", self.saveGeometry())
         SETTINGS.setValue("panel_visible", self.btn_toggle.isChecked())
         super().closeEvent(ev)
@@ -1222,10 +1229,9 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, t("Dossier de sortie"), self._out_dir)
         if d:
             self._out_dir = d
-            self.edit_out.setText(d)
-            self.edit_out.setToolTip(self._out_dir)
+            self.edit_out.set_path(d)
             if hasattr(self, "lbl_star_out"):
-                self.lbl_star_out.setText(d)
+                self.lbl_star_out.set_path(d)
 
     def _open_out_dir(self) -> None:
         """Ouvre le dossier de sortie dans le gestionnaire de fichiers du système."""
@@ -1444,8 +1450,7 @@ class MainWindow(QMainWindow):
 
         box_out_s = QGroupBox(t("Dossier de sortie"))
         lay_out_s = QHBoxLayout(box_out_s)
-        self.lbl_star_out = QLabel(self._out_dir)
-        self.lbl_star_out.setWordWrap(True)
+        self.lbl_star_out = PathLabel(self._out_dir)
         btn_out_s = QPushButton(t("Choisir…"))
         btn_out_s.clicked.connect(self._browse_out)
         btn_open_s = QPushButton(t("Ouvrir"))
@@ -1789,6 +1794,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, t("Masque ciel"),
                                     t("Le masque ML a besoin de onnxruntime :\n\n    pip install onnxruntime"))
             return
+        if not self._model_or_download(self._star_ml_mask):
+            return
         qimg = self.star_editor.image()
         if qimg is None:
             QMessageBox.warning(self, t("Masque ciel"), t("Aucune image chargée."))
@@ -2001,6 +2008,87 @@ class MainWindow(QMainWindow):
     def _log(self, msg):
         self.log.appendPlainText(msg)
 
+    # ---------- modèle du masque automatique ----------
+    def start_model_download(self) -> None:
+        """Au lancement : récupère le modèle s'il manque. Sans connexion, l'application reste
+        utilisable ; nouvel essai au prochain lancement ou au clic sur « Masque auto (ONNX) »."""
+        import importlib.util
+        from .mlmask import model_ready
+
+        # sans onnxruntime (installation pip sans l'extra « ml »), le modèle ne servirait à rien
+        if model_ready() or importlib.util.find_spec("onnxruntime") is None:
+            return
+        self._begin_model_download()
+
+    def _begin_model_download(self) -> None:
+        if self._model_dl.is_running():
+            return
+        msg = t("Premier lancement : téléchargement du modèle de masque automatique (4,4 Mo)…")
+        self._model_status(msg)
+        for log in (self.log, self.star_log):
+            log.appendPlainText(msg)
+            log.appendPlainText(t("Modèle SegFormer de NVIDIA, sous sa propre licence : usage non commercial."))
+        self._model_dl.start()
+
+    def _model_or_download(self, action) -> bool:
+        """True si le modèle est là ; sinon le télécharge et lance `action` à la fin."""
+        from .mlmask import model_ready
+
+        if model_ready():
+            return True
+        self._model_pending = action
+        self._begin_model_download()
+        return False
+
+    def _model_status(self, text: str, kind: str = "info") -> None:
+        """Message dans les deux barres d'état, sans masquer un traitement en cours."""
+        for lab, busy in ((self.lbl_status, self._stacking), (self.lbl_star_status, self._star_busy)):
+            if busy:
+                continue
+            prev = self._model_status_prev.get(lab)
+            if prev is None or lab.full_text() != prev[2]:
+                prev = (lab.full_text(), lab.property("kind") or "info", "")
+            lab.set_status(text, kind)
+            self._model_status_prev[lab] = (prev[0], prev[1], lab.full_text())
+
+    def _restore_model_status(self) -> None:
+        """Remet l'état précédent, sauf si un autre message l'a remplacé depuis."""
+        for lab, (text, kind, shown) in self._model_status_prev.items():
+            if lab.full_text() == shown:
+                lab.set_status(text, kind)
+        self._model_status_prev = {}
+
+    def _on_model_progress(self, got: int, total: int) -> None:
+        if total:
+            self._model_status(t("Téléchargement du modèle de masque automatique : {p} %").format(
+                p=min(100, got * 100 // total)))
+
+    def _on_model_done(self) -> None:
+        action, self._model_pending = self._model_pending, None
+        for log in (self.log, self.star_log):
+            log.appendPlainText(t("Masque automatique prêt."))
+        if action is not None and not self._stacking and not self._star_busy:
+            self._restore_model_status()
+            action()
+            return
+        self._model_status(t("Masque automatique prêt."), "ok")
+        QTimer.singleShot(5000, self._restore_model_status)
+
+    def _on_model_failed(self, error: str) -> None:
+        action, self._model_pending = self._model_pending, None
+        for log in (self.log, self.star_log):
+            log.appendPlainText(t("ERREUR téléchargement du modèle : {e}").format(e=error))
+        if action is None:   # au lancement : une information, pas une boîte de dialogue
+            self._model_status(t("Masque automatique non téléchargé : nouvel essai au prochain lancement."))
+            QTimer.singleShot(10000, self._restore_model_status)
+            return
+        self._restore_model_status()
+        QMessageBox.critical(
+            self, t("Masque ML"),
+            t("Le modèle du masque automatique n'a pas pu être téléchargé.\n\n"
+              "Vérifiez la connexion Internet, puis réessayez. "
+              "Le masque peut aussi être peint au pinceau.") + f"\n\n{error}")
+
     # ---------- masque ----------
     def _reset_lum_params(self) -> None:
         """v0.8.18 — bouton « Reset » : remet les paramètres de LUMINANCE aux valeurs par
@@ -2028,10 +2116,12 @@ class MainWindow(QMainWindow):
                 "Relancez ensuite."),
             )
             return
+        if not self._model_or_download(self._ml_mask):
+            return
         from .imaging import tonemap_u16
         from .mlmask import sky_to_foreground_mask
 
-        self._log(t("Masque ML : téléchargement du modèle ONNX si besoin, puis inférence sur la RÉFÉRENCE ")
+        self._log(t("Masque ML : inférence sur la RÉFÉRENCE ")
                   + f"(plafond {self.spin_mask_res.value()} px, comme en v0.6.0)…")
         QApplication.processEvents()
         # Le modèle voit la RÉFÉRENCE à pleine résolution utile — PAS l'aperçu
@@ -2052,17 +2142,22 @@ class MainWindow(QMainWindow):
             s = max_side / max(h, w)
             img = cv2.resize(img, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
         img_u8 = tonemap_u16(img)
-        fg = sky_to_foreground_mask(
-            img_u8,
-            debug_cb=self._log,
-            top_gradient=self.chk_top_sky.isChecked(),
-            top_boost=self.spin_top_boost.value(),
-            grow=0,  # plus d'élargissement +2 px du masque ML (il rognait le ciel)
-            lum_refine=self.chk_lum_refine.isChecked(),  # affinage luminance ancré (sombre -> avant-plan, lueur -> ciel)
-            lum_thr=(self.spin_lum_thr.value() or None),  # seuil manuel 0..255 (0 = Otsu auto)
-            lum_edge=self.spin_edge_band.value() > 0,     # bord recalé sur la luminance pleine résolution
-            edge_band=self.spin_edge_band.value(),        # largeur de la bande (px)
-        )
+        try:
+            fg = sky_to_foreground_mask(
+                img_u8,
+                debug_cb=self._log,
+                top_gradient=self.chk_top_sky.isChecked(),
+                top_boost=self.spin_top_boost.value(),
+                grow=0,  # plus d'élargissement +2 px du masque ML (il rognait le ciel)
+                lum_refine=self.chk_lum_refine.isChecked(),  # affinage luminance ancré (sombre -> avant-plan, lueur -> ciel)
+                lum_thr=(self.spin_lum_thr.value() or None),  # seuil manuel 0..255 (0 = Otsu auto)
+                lum_edge=self.spin_edge_band.value() > 0,     # bord recalé sur la luminance pleine résolution
+                edge_band=self.spin_edge_band.value(),        # largeur de la bande (px)
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._log(t("ERREUR masque ML : {e}").format(e=exc))
+            QMessageBox.critical(self, t("Masque ML"), str(exc))
+            return
         self.mask_editor.set_mask(fg, undoable=True)  # set_mask redimensionne le masque à l'aperçu affiché
         self._log(t("Masque ML appliqué — retouchez au pinceau : rouge = avant-plan (fixe), le reste sera aligné."))
 
@@ -2395,12 +2490,17 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    if "--check-model" in sys.argv[1:]:   # vérification sans interface (CI)
+        from .mlmask import check_model
+
+        sys.exit(check_model())
     app = QApplication(sys.argv)
     app.setDesktopFileName("astrostack")  # Linux : icône et nom du menu (Wayland)
     app.setStyle("Fusion")  # rendu identique Mac/Windows, base du thème sombre
     app.setStyleSheet(DARK_QSS)
     win = MainWindow()
     win.show()
+    QTimer.singleShot(0, win.start_model_download)
     sys.exit(app.exec())
 
 

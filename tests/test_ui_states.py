@@ -174,3 +174,18 @@ def test_sky_gradient_is_expert_only(win):
     win.btn_expert.setChecked(False)
     assert all(w.isHidden() for w in ws)
     assert win.chk_top_sky.isChecked() and win.spin_top_boost.value() == 0.5   # toujours appliqué
+
+
+def test_long_output_path_does_not_widen_left_panel(win, monkeypatch):
+    long = os.path.join(os.sep, "Volumes", "Photos_astro", "Voie_lactee_" * 8, "traitements")
+    monkeypatch.setattr(mw.QFileDialog, "getExistingDirectory", lambda *a, **k: long)
+    panels = [p.findChild(mw.QScrollArea).widget() for p in (win.stack_panel, win.star_panel)]
+    before = [p.minimumSizeHint().width() for p in panels]
+    win._browse_out()
+    QApplication.processEvents()
+    assert [p.minimumSizeHint().width() for p in panels] == before
+    for lab in (win.edit_out, win.lbl_star_out):
+        assert lab.path() == long and lab.toolTip() == long
+    lab = win.edit_out
+    assert lab.text() != long and lab.text().endswith("traitements")
+    assert lab.fontMetrics().horizontalAdvance(lab.text()) <= lab.width()
