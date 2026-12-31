@@ -18,8 +18,8 @@ def test_coarse_tps_grid_matches_exact_within_tolerance():
     s = 400 / 1500
     full_wh = (1500, 1000)
     src, dst = _synthetic_matches(100, h_s, w_s)
-    mx_ref, my_ref = stars._local_tps_maps((h_s, w_s), src, dst, s, full_wh, grid_step=1)
-    mx, my = stars._local_tps_maps((h_s, w_s), src, dst, s, full_wh)
+    mx_ref, my_ref = stars._local_tps_warp((h_s, w_s), src, dst, s, full_wh, grid_step=1).maps()
+    mx, my = stars._local_tps_warp((h_s, w_s), src, dst, s, full_wh).maps()
     assert mx.shape == mx_ref.shape and my.shape == my_ref.shape
     err = np.maximum(np.abs(mx - mx_ref), np.abs(my - my_ref))
     assert err.max() < 0.35

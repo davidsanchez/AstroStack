@@ -3,7 +3,16 @@ import threading
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from .i18n import t
+from .memory import is_memory_error
 from .pipeline import run_pipeline
+
+
+def _error_text(exc: Exception) -> str:
+    """Message affiché à l'utilisateur ; un manque de mémoire est expliqué."""
+    if is_memory_error(exc):
+        return t("Mémoire insuffisante. Fermez d'autres applications, ou choisissez une résolution de 50 % ou 25 %.") + f"\n({exc})"
+    return f"{type(exc).__name__} : {exc}"
 
 
 class StackWorker(QThread):
@@ -34,7 +43,7 @@ class StackWorker(QThread):
         except CancelledError:
             self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(f"{type(exc).__name__} : {exc}")
+            self.failed.emit(_error_text(exc))
 
 
 class StarWorker(QThread):
@@ -67,7 +76,7 @@ class StarWorker(QThread):
         except CancelledError:
             self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(f"{type(exc).__name__} : {exc}")
+            self.failed.emit(_error_text(exc))
 
 
 class ModelDownloader(QObject):

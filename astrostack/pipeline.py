@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from .fgdenoise import denoise_chroma, denoise_foreground
+from .memory import available_memory, is_memory_error
 from .imaging import stretch_u16, tonemap_u16
 from .rawio import (
     DEMOSAIC_CHOICES,
@@ -25,9 +26,34 @@ from .rawio import (
     load_image_linear,
     load_raw_calibrated_bayer,
 )
-from .stacker import feather, stack_frames
+from .stacker import STACK_PLANES, TILE_BYTES, feather, stack_frames
 from .timing import Chrono, Phases
 from .stars import estimate_alignment, luminance
+
+
+CACHE_DEFAULT_BYTES = 2_500_000_000  # si la mémoire disponible est inconnue
+CACHE_MAX_BYTES = 8_000_000_000
+
+
+def cache_budget(shape: tuple[int, int], load_threads: int, available: int | None) -> int:
+    """Octets utilisables pour garder des images calibrées en mémoire (0 = tout relire).
+
+    On réserve d'abord ce que l'empilement utilise de toute façon : cumuls, image en cours et
+    cartes de recalage, lectures d'avance, export.
+    """
+    if available is None:
+        return CACHE_DEFAULT_BYTES
+    frame = shape[0] * shape[1] * 3 * 4
+    reserve = frame * (STACK_PLANES / 3 + 3 + 2 * load_threads) + TILE_BYTES
+    return int(min(CACHE_MAX_BYTES, max(0.0, 0.8 * available - reserve)))
+
+
+def pack_frame(img: np.ndarray) -> np.ndarray:
+    """Version uint16 (deux fois plus légère) si elle est exacte, sinon l'image inchangée."""
+    if img.dtype != np.float32:
+        return img
+    u = img.astype(np.uint16)
+    return u if np.array_equal(u, img) else img
 
 
 def _save_result(out_path: str, result_f32: np.ndarray, fg_w: np.ndarray, fg_base: np.ndarray | None = None,
@@ -194,9 +220,9 @@ def run_pipeline(
                 ref_pre = load_image_linear(ref_path, half=half, chrono=chrono, demosaic=dm)
                 ref_shape = ref_pre.shape[:2]
             break
-        except MemoryError:
-            raise
         except Exception as exc:  # noqa: BLE001
+            if is_memory_error(exc):
+                raise
             skip(ref_path, exc)
     else:
         raise UnreadableImage("Aucune des images à empiler n'a pu être lue.")
@@ -312,8 +338,7 @@ def run_pipeline(
 
     n = len(lights)
     cache: dict[int, np.ndarray] = {}
-    CACHE_MAX_BYTES = 2_500_000_000  # ~2.5 Go de frames calibrées en RAM
-    cache_bytes = 0
+    cache_max = cache_budget(wh, load_threads, available_memory())
     # v1.2.1 : la référence est déjà calibrée et à la bonne taille : pas de second décodage
     cache[ref_index] = ref
     cache_bytes = ref.nbytes
@@ -327,19 +352,18 @@ def run_pipeline(
             img_lin = load_light(lights[i])
             with chrono.measure("conversion float32"):
                 img = np.asarray(img_lin, dtype=np.float32)
-        except MemoryError:
-            raise
         except Exception as exc:
+            if is_memory_error(exc):
+                raise
             raise UnreadableImage(str(exc)) from exc
         if img.shape[:2] != wh:  # tailles différentes (autre appareil, JPEG, etc.) -> on redimensionne
             img = cv2.resize(img, (wh[1], wh[0]), interpolation=cv2.INTER_AREA)
-        return img
+        return pack_frame(img)
 
     def prefetch(i: int) -> None:
         """Lance la lecture des images i, i+1, … (jusqu'à load_threads en attente)."""
         for j in range(i, i + load_threads):
-            if (0 <= j < n and j not in bad and j not in cache and j not in pending and len(pending) < load_threads
-                    and cache_bytes < CACHE_MAX_BYTES):
+            if (0 <= j < n and j not in bad and j not in cache and j not in pending and len(pending) < load_threads):
                 pending[j] = loader.submit(_load_work, j)
 
     def _get_frame(i: int) -> np.ndarray:
@@ -349,14 +373,14 @@ def run_pipeline(
         cb(1, i, n, f"Décodage {os.path.basename(lights[i])}…")
         fut = pending.pop(i, None)
         img = fut.result() if fut is not None else _load_work(i)
-        if cache_bytes < CACHE_MAX_BYTES:
+        if cache_bytes + img.nbytes <= cache_max:
             cache[i] = img
             cache_bytes += img.nbytes
         return img
 
     def get_frame(i: int) -> np.ndarray:
         prefetch(i + 1)  # l'image suivante se lit pendant le calcul de celle-ci
-        return _get_frame(i)
+        return np.asarray(_get_frame(i), dtype=np.float32)
 
     # --- alignement de chaque light sur la référence (phase + étoiles + homographie + ECC + TPS) ---
     phases.mark("préparation")

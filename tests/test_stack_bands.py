@@ -64,11 +64,11 @@ def test_robust_bands_equal_single_band():
 def test_progress_reports_band_tags_only_when_banded():
     frames, transforms, fg = _scene()
     msgs = []
-    stack_frames(lambda i: frames[i], transforms, fg, progress_cb=lambda s, i, n, m: msgs.append(m),
+    stack_frames(lambda i: frames[i], transforms, fg, mode="robust", progress_cb=lambda s, i, n, m: msgs.append(m),
                  band_bytes=60 * 3 * 4 * 12 * 9)
     assert any("[bande 1/" in m for m in msgs)
     msgs.clear()
-    stack_frames(lambda i: frames[i], transforms, fg, progress_cb=lambda s, i, n, m: msgs.append(m),
+    stack_frames(lambda i: frames[i], transforms, fg, mode="robust", progress_cb=lambda s, i, n, m: msgs.append(m),
                  band_bytes=10**12)
     assert msgs and not any("[bande" in m for m in msgs)
 

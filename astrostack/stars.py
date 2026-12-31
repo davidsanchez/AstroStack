@@ -29,7 +29,7 @@ Conventions (vérifiées avec la doc OpenCV et tests/test_synthetic.py) :
 
 Retour de estimate_alignment : soit une matrice 3x3 float32 (carte forward frame ->
 référence, à utiliser avec cv2.warpPerspective(...) flags PAR DÉFAUT), soit le tuple
-("remap", map_x, map_y) (maps float32 pleine résolution à utiliser avec cv2.remap).
+un objet TpsWarp (warp local TPS : petite grille, agrandie seulement au moment du recalage).
 warp_to_ref accepte les deux.
 """
 from __future__ import annotations
@@ -248,23 +248,64 @@ def _upsample_aligned(a: np.ndarray, h: int, w: int) -> np.ndarray:
 TPS_GRID_STEP = 4  # la TPS est évaluée tous les 4 px de la grille de détection, puis agrandie
 
 
-def _local_tps_maps(
+class TpsWarp:
+    """Warp local TPS gardé sous forme de petite grille (moins de 1 Mo par pose).
+
+    Les cartes pleine résolution (120 Mo pour 15 Mpx) sont recalculées à la demande par maps() :
+    les garder pour chaque pose épuisait la mémoire à partir de quelques dizaines d'images.
+    """
+
+    __slots__ = ("dx", "dy", "det_shape", "s", "full_wh")
+
+    def __init__(self, mx_c, my_c, det_shape, s, full_wh):
+        # décalages par rapport à la grille régulière : petits nombres, donc float32 sans perte utile
+        x, y = self._grid(mx_c.shape, det_shape)
+        self.dx = (mx_c - x).astype(np.float32)
+        self.dy = (my_c - y).astype(np.float32)
+        self.det_shape = det_shape
+        self.s = float(s)
+        self.full_wh = full_wh
+
+    @staticmethod
+    def _grid(shape_c, det_shape):
+        return np.linspace(0, det_shape[1] - 1, shape_c[1])[None, :], np.linspace(0, det_shape[0] - 1, shape_c[0])[:, None]
+
+    @property
+    def nbytes(self) -> int:
+        return self.dx.nbytes + self.dy.nbytes
+
+    def maps(self) -> tuple[np.ndarray, np.ndarray]:
+        """Cartes cv2.remap (map_x, map_y) float32 en pleine résolution."""
+        def full(a):
+            m = cv2.resize(_upsample_aligned(a, *self.det_shape), self.full_wh, interpolation=cv2.INTER_LINEAR)
+            m /= self.s
+            return m
+
+        x, y = self._grid(self.dx.shape, self.det_shape)
+        return full(self.dx + x), full(self.dy + y)
+
+
+def expand_transform(M):
+    """TpsWarp -> ("remap", map_x, map_y) ; les autres transformations sont rendues telles quelles."""
+    return ("remap", *M.maps()) if isinstance(M, TpsWarp) else M
+
+
+def _local_tps_warp(
     det_shape: tuple[int, int],
     src_det: np.ndarray,
     dst_det: np.ndarray,
     s: float,
     full_wh: tuple[int, int],
     grid_step: int = TPS_GRID_STEP,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Construit les maps cv2.remap pleine résolution à partir des appariements (échelle det).
+) -> TpsWarp:
+    """Ajuste le warp local TPS à partir des appariements (échelle det).
 
     src_det : points dans l'image frame (échelle det) ; dst_det : points dans la référence
     (échelle det). On ajuste la TPS inverse g : dst -> src (c'est ce que cv2.remap veut :
-    dst(x) = src(map(x))), on l'évalue sur toute la grille de la référence, puis on remet
-    les maps à pleine résolution (map_full(x) = map_s(s*x) / s).
+    dst(x) = src(map(x))) et on l'évalue sur une grille réduite de la référence. TpsWarp.maps()
+    remet les cartes à pleine résolution (map_full(x) = map_s(s*x) / s).
     """
     h_s, w_s = det_shape
-    w_f, h_f = full_wh
     D = float(max(h_s, w_s))
     P = src_det.astype(np.float64) / D
     Q = dst_det.astype(np.float64) / D
@@ -280,11 +321,7 @@ def _local_tps_maps(
     G = _tps_eval(Q, w_inv, a_inv, X)  # coordonnées frame_s normalisées, sur la grille réduite
     mx_c = (G[:, 0] * D).reshape(h_c, w_c)
     my_c = (G[:, 1] * D).reshape(h_c, w_c)
-    mx_s = _upsample_aligned(mx_c, h_s, w_s)
-    my_s = _upsample_aligned(my_c, h_s, w_s)
-    mx = cv2.resize(mx_s, (w_f, h_f), interpolation=cv2.INTER_LINEAR) / s
-    my = cv2.resize(my_s, (w_f, h_f), interpolation=cv2.INTER_LINEAR) / s
-    return mx.astype(np.float32), my.astype(np.float32)
+    return TpsWarp(mx_c, my_c, (h_s, w_s), s, full_wh)
 
 
 def estimate_alignment(
@@ -303,7 +340,7 @@ def estimate_alignment(
     Retourne (M, info) où M est :
       - une matrice 3x3 float32 (carte forward frame -> référence, pleine résolution de
         l'image fournie), à utiliser avec cv2.warpPerspective(...) flags PAR DÉFAUT ;
-      - ou le tuple ("remap", map_x, map_y) (maps float32) à utiliser avec cv2.remap,
+      - ou un TpsWarp (petite grille ; expand_transform() donne les cartes cv2.remap),
         quand le warp local TPS est actif (cas par défaut si assez d'étoiles appariées).
     info = {method, inliers, rms, n_ref_stars, n_matched, n_local, phase_resp, ecc_cc,
             det_scale}.
@@ -393,11 +430,11 @@ def estimate_alignment(
         keep = res < thr
         if int(keep.sum()) >= min_local:
             try:
-                mx, my = _local_tps_maps((sh, sw), src_frame[keep], dst[keep], s, (w, h))
+                warp = _local_tps_warp((sh, sw), src_frame[keep], dst[keep], s, (w, h))
                 info["method"] += "+tps"
                 info["n_local"] = int(keep.sum())
                 lap.mark("alignement : warp local TPS")
-                return ("remap", mx, my), info
+                return warp, info
             except np.linalg.LinAlgError:
                 pass  # TPS mal conditionnée -> on garde l'homographie
 
@@ -411,8 +448,8 @@ def estimate_alignment(
 def warp_to_ref(img: np.ndarray, M, size: tuple[int, int]) -> np.ndarray:
     """Recale `img` sur la géométrie de la référence. size = (width, height).
 
-    M : None (identité), matrice 2x3 (affine), 3x3 (homographie), ou tuple
-    ("remap", map_x, map_y) produit par le warp local TPS.
+    M : None (identité), matrice 2x3 (affine), 3x3 (homographie), TpsWarp (warp local TPS)
+    ou tuple ("remap", map_x, map_y).
     """
     return warp_to_ref_valid(img, M, size)[0]
 
@@ -423,6 +460,7 @@ def warp_to_ref_valid_band(img: np.ndarray, M, size: tuple[int, int], r0: int, r
     Retourne (warp (r1-r0, w, C), validité (r1-r0, w)). Sert à l'empilement par bandes :
     la mémoire de travail reste bornée quelle que soit la taille de l'image.
     """
+    M = expand_transform(M)
     w, h = size[0], size[1]
     bh = r1 - r0
     if M is None:
@@ -465,6 +503,7 @@ def warp_to_ref_valid(img: np.ndarray, M, size: tuple[int, int]) -> tuple[np.nda
     Indispensable pour l'empilement : un 0 de bordure ne doit pas être moyenné comme
     un vrai pixel noir (sinon bande sombre sur les bords de l'image empilée).
     """
+    M = expand_transform(M)
     h, w = size[1], size[0]
     if M is None:
         return img, np.ones((h, w), np.float32)

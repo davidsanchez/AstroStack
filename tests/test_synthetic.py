@@ -22,7 +22,7 @@ import tifffile
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from astrostack.pipeline import run_pipeline
-from astrostack.stars import estimate_alignment, luminance, phase_translation, warp_to_ref
+from astrostack.stars import TpsWarp, estimate_alignment, luminance, phase_translation, warp_to_ref
 
 
 def test_lp_synthetic_flat():
@@ -120,7 +120,7 @@ def main():
     frame0 = cv2.warpAffine(ref, transforms[0], (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
     M_est, info = estimate_alignment(ref_gray, luminance(frame0), sky, refine_ecc=True)
     print("info alignement (ECC on) :", info)
-    ok_shape = (isinstance(M_est, tuple) and M_est[0] == "remap") or getattr(M_est, "shape", None) == (3, 3)
+    ok_shape = isinstance(M_est, TpsWarp) or getattr(M_est, "shape", None) == (3, 3)
     assert ok_shape, "retour attendu : homographie 3x3 ou tuple ('remap', map_x, map_y)"
     aligned = warp_to_ref(frame0, M_est, (W, H))
     mse_aligned = float(np.mean((aligned[sky_bool] - ref[sky_bool]) ** 2))
