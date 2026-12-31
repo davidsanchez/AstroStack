@@ -1,6 +1,6 @@
 # 🌌 AstroStack
 
-Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, inspiré de
+Empilement de paysages de nuit (*star stacking*) pour **macOS, Windows et Linux**, inspiré de
 **Sequator**, **Starry Landscape Stacker** et **SharpStacker** :
 
 - lecture des **RAW (CR2, CR3, DNG, NEF, ARW, ORF, RW2, RAF, PEF, SRW)** via LibRaw, et des TIFF/PNG/JPEG ;
@@ -30,17 +30,47 @@ Empilement de paysages de nuit (*star stacking*) pour **macOS et Windows**, insp
 Langage : **Python** (choisi pour la maturité de `rawpy`/LibRaw et d'OpenCV, et PySide6 pour une vraie GUI
 cross-platform Mac/Windows identique). Le cœur (alignement + stacking) est isolé du Qt et tourne aussi en CLI.
 
-## Installation
+## Installation depuis les sources
+
+> Pour simplement utiliser AstroStack, préférez les versions prêtes à installer (`.dmg`, `.exe`, `.deb`, `.rpm`,
+> AppImage) : voir [Télécharger l'application](#télécharger-lapplication-sans-python).
+
+Il faut **Python 3.10 ou plus récent** et `git`.
+
+**Linux (Ubuntu 22.04+, Linux Mint 21+, Debian 12+)** — installer d'abord les bibliothèques système dont Qt a besoin
+(sans elles, l'application s'arrête au démarrage avec une erreur `libEGL.so.1` ou `xcb`) :
 
 ```bash
-python -m venv .venv
-# macOS / Linux :
-source .venv/bin/activate
-# Windows :
-.venv\Scripts\activate
-
-pip install -r requirements.txt
+sudo apt install git python3-venv libegl1 libgl1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+    libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0
 ```
+
+**macOS / Linux** :
+
+```bash
+git clone https://github.com/davidsanchez/AstroStack.git
+cd AstroStack
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install onnxruntime   # facultatif : masque automatique (ONNX)
+python run.py
+```
+
+**Windows** (invite de commandes) :
+
+```bat
+git clone https://github.com/davidsanchez/AstroStack.git
+cd AstroStack
+py -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+pip install onnxruntime
+python run.py
+```
+
+Aux lancements suivants, il suffit d'activer l'environnement (`source .venv/bin/activate` ou
+`.venv\Scripts\activate`) dans le dossier `AstroStack`, puis de lancer `python run.py`.
 
 > `rawpy` fournit des wheels précompilés (LibRaw inclus) pour macOS (Apple Silicon & Intel), Windows et Linux.
 
@@ -110,7 +140,9 @@ RAW/TIFF ──► calibration (bias? dark! flat?) ──► RGB linéaire 16 bi
 - Le masque peint est redimensionné à la résolution de travail puis **flouté** (feathering) pour un raccord sans couture.
 - **Toutes les images sont automatiquement redimensionnées sur la 1ère light** (la référence, dans l'ordre de la liste) : lights, darks, flats, bias et masque. Un fichier de taille différente (autre appareil, JPEG, etc.) ne fait plus planter le programme. Si un fichier est illisible, le message d'erreur nomme le fichier concerné.
 - Option **résolution de travail** (100/50/25 %) pour limiter la RAM sur les gros capteurs.
-- Le pipeline tient en RAM ~2 arrays float32 pleine résolution + cache de frames limité à ~2,5 Go ; sinon les RAW sont relus à la 2ème passe.
+- **Mémoire** : elle ne dépend presque pas du nombre d'images (moins de 1 Mo par pose pour le recalage). Compter environ
+  3 Go pour des images de 15 Mpx à 100 % ; les images déjà lues sont gardées en plus si la mémoire disponible le permet
+  (8 Go au maximum), sinon elles sont relues. Chaque image est lue au plus trois fois (alignement, moyenne, sigma clipping).
 
 ## Test
 
@@ -238,11 +270,12 @@ astrostack/
   stars.py       détection d'étoiles, corrélation de phase, appariement (ratio de Lowe),
                  homographie RANSAC + affinage ECC + warp local TPS (distorsion), remise
                  à pleine résolution
-  stacker.py     empilement par bandes de lignes : ciel recalé + sigma clipping,
+  stacker.py     empilement à mémoire bornée : ciel recalé + sigma clipping,
                  avant-plan fixe, raccord fondu
   lpcorrect.py   correction de la pollution lumineuse (fond polynomial robuste, forme commune)
   pipeline.py    run_pipeline() : orchestration complète, export TIFF 16 bits + aperçus
   mlmask.py      masque ML ONNX (SegFormer ADE20K, sky=classe 2), téléchargeable
+  memory.py      mémoire disponible, détection des manques de mémoire
   imaging.py     tonemapping pour les aperçus
   preview.py     conversions d'image pour l'affichage Qt
   cli.py         ligne de commande (--auto-mask heuristic|ml)

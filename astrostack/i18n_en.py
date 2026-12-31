@@ -254,6 +254,7 @@ EN = {
     "Empilement de {n} images…": "Stacking {n} images…",
     "Expert": "Expert",
     "Grand côté de l'image sur laquelle le masque est calculé. Plus grand = détails plus fins, mais plus lent. Recommandé : 2000 px.": "Long side of the image the mask is computed on. Larger = finer detail, but slower. Recommended: 2000 px.",
+    "Mémoire insuffisante. Fermez d'autres applications, ou choisissez une résolution de 50 % ou 25 %.": "Not enough memory. Close other applications, or choose a resolution of 50 % or 25 %.",
     "Impossible de lire {name}": "Could not read {name}",
     "L'essentiel : images, darks, dossier de sortie, masque et lancement.": "The essentials: images, darks, output folder, mask and start.",
     "Lancez d'abord un empilement, ou ouvrez une image TIFF, PNG ou JPEG déjà étirée.": "Run a stack first, or open an already stretched TIFF, PNG or JPEG image.",

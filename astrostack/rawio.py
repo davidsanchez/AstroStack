@@ -9,6 +9,7 @@ import os
 
 import numpy as np
 
+from .memory import is_memory_error
 from .timing import Lap, measure
 
 RAW_EXTS = (".cr2", ".cr3", ".dng", ".nef", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw", ".raw")
@@ -29,6 +30,11 @@ def srgb_to_linear(c: np.ndarray) -> np.ndarray:
     """Décodage sRGB -> linéaire (pour les JPEG/PNG 8 bits)."""
     c = np.asarray(c, dtype=np.float32)
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+# Les 256 valeurs 8 bits possibles, décodées une fois pour toutes : lire un JPEG ne demande plus
+# plusieurs copies float32 de l'image.
+_SRGB8_TO_LINEAR16 = (srgb_to_linear(np.arange(256, dtype=np.float32) / 255.0) * 65535.0).astype(np.uint16)
 
 
 DEMOSAIC_CHOICES = ("auto", "ahd", "ppg", "linear")
@@ -72,10 +78,9 @@ def _map_readable(fn, paths, workers: int, on_error=None):
     def _try(p):
         try:
             return fn(p), None
-        except MemoryError:   # manque de mémoire : le fichier n'y est pour rien
-            raise
         except Exception as exc:  # noqa: BLE001
-            if on_error is None:
+            # manque de mémoire : le fichier n'y est pour rien
+            if on_error is None or is_memory_error(exc):
                 raise
             return None, exc
 
@@ -134,9 +139,8 @@ def load_std_linear(path: str) -> np.ndarray:
     if arr.dtype == np.uint16:
         return arr.astype(np.uint16)
     if arr.dtype == np.uint8:
-        lin = srgb_to_linear(arr.astype(np.float32) / 255.0)
-    else:
-        lin = srgb_to_linear(np.clip(arr.astype(np.float32), 0.0, 1.0))
+        return _SRGB8_TO_LINEAR16[arr]
+    lin = srgb_to_linear(np.clip(arr.astype(np.float32), 0.0, 1.0))
     return (lin * 65535.0).astype(np.uint16)
 
 

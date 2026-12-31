@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .stars import warp_to_ref_valid_band
+from .stars import expand_transform, warp_to_ref_valid_band
 
 
 def feather(mask_u8: np.ndarray, sigma: float) -> np.ndarray:
@@ -32,23 +32,18 @@ def _clean_weight(fg_full, transform, size, r0, r1, val):
     return val * (1.0 - np.clip(fg_src, 0.0, 1.0))
 
 
-STACK_BAND_BYTES = 1_500_000_000  # mémoire de travail visée par bande de lignes
-_ROW_ARRAYS = 12  # tableaux (bande, w, 3) float32 simultanés en mode sigma
+STACK_BAND_BYTES = 1_500_000_000  # mémoire de travail visée (mode robust, poses gardées en mode Rapide)
+TILE_BYTES = 300_000_000  # tableaux temporaires d'une tranche de lignes (moyenne, sigma)
+_ROW_ARRAYS = 12  # tableaux (lignes, w, 3) float32 simultanés
+STACK_PLANES = 10  # plans HxW float32 gardés pendant tout l'empilement en mode sigma
 
 
-def _band_plan(h: int, w: int, n: int, mode: str, budget: int, reuse: bool = False) -> tuple[int, int]:
-    """Hauteur de bande et nombre de bandes pour rester sous `budget` octets."""
-    if mode == "robust":
-        factor = max(_ROW_ARRAYS, n + 8)
-    elif reuse:
-        factor = max(_ROW_ARRAYS, 2 * n + 8)
-    else:
-        factor = _ROW_ARRAYS
-    per_row = max(1, w * 3 * 4 * factor)
-    bh = max(1, min(h, budget // per_row))
+def _split_rows(h: int, w: int, factor: int, budget: int) -> list[tuple[int, int]]:
+    """Découpe [0, h) en tranches de lignes tenant dans `budget` (factor = tableaux HxWx3 float32)."""
+    bh = max(1, min(h, budget // max(1, w * 3 * 4 * factor)))
     nb = -(-h // bh)
     bh = -(-h // nb)
-    return bh, nb
+    return [(r, min(h, r + bh)) for r in range(0, h, bh)]
 
 
 def stack_frames(
@@ -61,112 +56,128 @@ def stack_frames(
     band_bytes: int | None = None,
     fast: bool = False,
 ) -> np.ndarray:
-    """Empile les images, par bandes de lignes pour borner la mémoire.
+    """Empile les images avec une mémoire bornée, quel que soit leur nombre.
 
     get_frame(i) -> image float32 HxWx3 calibrée (i dans [0, n[).
-    transforms[i] -> matrice 2x3/3x3, tuple ("remap", mx, my), ou None (référence).
+    transforms[i] -> matrice 2x3/3x3, TpsWarp, tuple ("remap", mx, my), ou None (référence).
     fg_w : float32 HxW, 1.0 = avant-plan (fixe), 0.0 = ciel (recalé).
-    fast : mode « Rapide » — sigma : les poses recalées de la passe 1 sont gardées en
-           mémoire au lieu d'être recalculées en passe 2 (même résultat).
+    fast : mode « Rapide » — sigma : les poses recalées de la passe 1 sont gardées en mémoire au
+           lieu d'être recalculées en passe 2, si elles tiennent dans band_bytes (même résultat).
+    Moyenne : chaque image est lue une fois ; sigma : deux fois. Le mode robust a besoin de toutes
+    les poses à la fois : il procède par bandes et relit les images à chaque bande.
     Retourne l'image float32 HxWx3 (0..65535).
     """
     h, w = fg_w.shape
     n = len(transforms)
-    reuse = fast and mode == "sigma"
-    bh, nb = _band_plan(h, w, n, mode, band_bytes or STACK_BAND_BYTES, reuse=reuse)
+    budget = band_bytes or STACK_BAND_BYTES
+
+    def cb(stage, i, msg):
+        if progress_cb:
+            progress_cb(stage, i, n, msg)
+
+    if mode != "robust":
+        return _stack_mean_sigma(get_frame, transforms, fg_w, mode, kappa, cb, budget, fast)
+
+    bands = _split_rows(h, w, max(_ROW_ARRAYS, n + 8), budget)
     out = np.empty((h, w, 3), np.float32)
-    for k in range(nb):
-        r0, r1 = k * bh, min(h, (k + 1) * bh)
-
-        def cb(stage, i, msg, _k=k):
-            if progress_cb:
-                tag = f" [bande {_k + 1}/{nb}]" if nb > 1 else ""
-                progress_cb(stage, i, n, msg + tag)
-
-        out[r0:r1] = _stack_rows(
-            get_frame, transforms, fg_w[r0:r1], (w, h), r0, r1, mode, kappa, cb, fast, fg_full=fg_w
+    for k, (r0, r1) in enumerate(bands):
+        tag = f" [bande {k + 1}/{len(bands)}]" if len(bands) > 1 else ""
+        out[r0:r1] = _stack_robust_rows(
+            get_frame, transforms, (w, h), r0, r1, fg_w[r0:r1][..., None], kappa,
+            lambda stage, i, msg, _t=tag: cb(stage, i, msg + _t), fg_full=fg_w,
         )
     return out
 
 
-def _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full=None):
-    """Échantillon de la pose i pour les lignes [r0, r1).
+def _load_checked(get_frame, i, h, w):
+    img = np.asarray(get_frame(i), dtype=np.float32)
+    if img.shape[:2] != (h, w):
+        raise ValueError(f"Image {i} : taille {img.shape[:2]} différente de la référence {(h, w)}.")
+    return img
+
+
+def _frame_samples(img, transform, size, r0, r1, fg3, fg_full=None):
+    """Échantillon d'une pose pour les lignes [r0, r1).
 
     Ciel : pixel recalé (warp), pondéré par sa validité et son masque source.
     Avant-plan : pixel brut non recalé, poids 1.
     Au bord du masque, les deux se mélangent, normalisés par le poids total.
-    Retourne (échantillon HxWx3, poids HxWx1, bande brute HxWx3).
+    Retourne (échantillon HxWx3, poids HxWx1).
     """
-    w, h = size
-    img = np.asarray(get_frame(i), dtype=np.float32)
-    if img.shape[:2] != (h, w):
-        raise ValueError(f"Image {i} : taille {img.shape[:2]} différente de la référence {(h, w)}.")
-    wimg, val = warp_to_ref_valid_band(img, transforms[i], size, r0, r1)
-    val = _clean_weight(fg_full, transforms[i], size, r0, r1, val)
-    img_b = img[r0:r1]
-    sky3 = 1.0 - fg3
-    wsky = sky3 * val[..., None]
+    wimg, val = warp_to_ref_valid_band(img, transform, size, r0, r1)
+    val = _clean_weight(fg_full, transform, size, r0, r1, val)
+    wsky = (1.0 - fg3) * val[..., None]
     den = wsky + fg3
-    samp = (wimg * wsky + img_b * fg3) / np.maximum(den, 1e-6)
-    return samp.astype(np.float32), den.astype(np.float32), img_b
+    samp = (wimg * wsky + img[r0:r1] * fg3) / np.maximum(den, 1e-6)
+    return samp.astype(np.float32), den.astype(np.float32)
 
 
-def _stack_rows(get_frame, transforms, fg_b, size, r0, r1, mode, kappa, cb, fast=False, fg_full=None):
-    """Empile les lignes [r0, r1) : même moyenne et même rejet pour ciel et avant-plan."""
-    w, h = size
-    bh = r1 - r0
+def _stack_mean_sigma(get_frame, transforms, fg_w, mode, kappa, cb, budget, fast):
+    """Moyenne, puis rejet sigma. On parcourt les images, et pour chacune les tranches de lignes :
+    seuls les cumuls (STACK_PLANES plans) restent en mémoire."""
+    h, w = fg_w.shape
     n = len(transforms)
-    fg3 = fg_b[..., None]
-    if mode == "robust":
-        return _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb, fg_full=fg_full)
+    size = (w, h)
+    fg3 = fg_w[..., None]
+    tiles = _split_rows(h, w, _ROW_ARRAYS, min(budget, TILE_BYTES))
+    keep = fast and mode == "sigma" and n * h * w * 16 <= budget
+    kept: list = []
 
-    reuse = fast and mode == "sigma"
-    if reuse:
-        sbuf = np.empty((n, bh, w, 3), np.float32)
-        dbuf = np.empty((n, bh, w, 1), np.float32)
+    def samples(i):
+        """(r0, r1, échantillon, poids) de la pose i, tranche par tranche."""
+        img = _load_checked(get_frame, i, h, w)
+        M = expand_transform(transforms[i])  # une seule fois par pose, pas par tranche
+        for r0, r1 in tiles:
+            yield (r0, r1, *_frame_samples(img, M, size, r0, r1, fg3[r0:r1], fg_w))
 
-    acc = np.zeros((bh, w, 3), np.float32)
-    acc2 = np.zeros((bh, w, 3), np.float32)
-    cnt = np.zeros((bh, w, 1), np.float32)
-    ref_img = None
+    acc = np.zeros((h, w, 3), np.float32)
+    acc2 = np.zeros((h, w, 3), np.float32) if mode == "sigma" else None
+    cnt = np.zeros((h, w, 1), np.float32)
     for i in range(n):
-        s, d, img_b = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full)
-        if reuse:
-            sbuf[i] = s
-            dbuf[i] = d
-        if i == 0:
-            ref_img = img_b.copy()  # la référence couvre tout le canevas
-        acc += s * d
-        acc2 += s * s * d
-        cnt += d
+        parts = []
+        for r0, r1, s, d in samples(i):
+            acc[r0:r1] += s * d
+            if acc2 is not None:
+                acc2[r0:r1] += s * s * d
+            cnt[r0:r1] += d
+            if keep:
+                parts.append((r0, r1, s, d))
+        if keep:
+            kept.append(parts)
         cb(2, i, f"Statistiques {i + 1}/{n}")
 
-    safe = cnt > 0
-    cnt_safe = np.maximum(cnt, 1e-6)
-    mean = np.where(safe, acc / cnt_safe, 0.0).astype(np.float32)
-    var = np.where(safe, np.maximum(acc2 / cnt_safe - mean ** 2, 0.0), 0.0).astype(np.float32)
-    std = np.sqrt(var)
-    del acc2
-    fallback = np.where(safe, mean, ref_img if ref_img is not None else 0.0)
+    # acc devient la moyenne, acc2 la limite de rejet : pas de tableau supplémentaire
+    ref_img = None
+    for r0, r1 in tiles:
+        safe = cnt[r0:r1] > 0
+        cnt_safe = np.maximum(cnt[r0:r1], 1e-6)
+        mean = np.where(safe, acc[r0:r1] / cnt_safe, 0.0).astype(np.float32)
+        if acc2 is not None:
+            var = np.where(safe, np.maximum(acc2[r0:r1] / cnt_safe - mean ** 2, 0.0), 0.0).astype(np.float32)
+            acc2[r0:r1] = kappa * np.sqrt(var)
+        if not safe.all():  # aucune pose ne couvre ces pixels : on garde la première
+            if ref_img is None:
+                ref_img = _load_checked(get_frame, 0, h, w)
+            mean = np.where(safe, mean, ref_img[r0:r1])
+        acc[r0:r1] = mean
+    del ref_img
     if mode != "sigma":
-        return fallback.astype(np.float32)
+        return acc
 
-    lim = kappa * std
-    acc3 = np.zeros((bh, w, 3), np.float32)
-    cnt3 = np.zeros((bh, w, 1), np.float32)
+    mean, lim = acc, acc2
+    acc3 = np.zeros((h, w, 3), np.float32)
+    cnt3 = np.zeros((h, w, 1), np.float32)
     for i in range(n):
-        if reuse:
-            s, d = sbuf[i], dbuf[i]
-        else:
-            s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full)
-        valid = (np.abs(s - mean) <= lim).all(axis=2, keepdims=True) & safe & (d > 0.5)
-        wv = valid * d
-        acc3 += s * wv
-        cnt3 += wv
+        for r0, r1, s, d in (kept[i] if keep else samples(i)):
+            valid = (np.abs(s - mean[r0:r1]) <= lim[r0:r1]).all(axis=2, keepdims=True) & (cnt[r0:r1] > 0) & (d > 0.5)
+            wv = valid * d
+            acc3[r0:r1] += s * wv
+            cnt3[r0:r1] += wv
         cb(3, i, f"Sigma clipping {i + 1}/{n}")
-    if reuse:
-        del sbuf, dbuf
-    return np.where(cnt3 > 0, acc3 / np.maximum(cnt3, 1e-6), fallback).astype(np.float32)
+    for r0, r1 in tiles:
+        c = cnt3[r0:r1]
+        mean[r0:r1] = np.where(c > 0, acc3[r0:r1] / np.maximum(c, 1e-6), mean[r0:r1])
+    return mean
 
 
 def _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb, fg_full=None):
@@ -177,7 +188,8 @@ def _stack_robust_rows(get_frame, transforms, size, r0, r1, fg3, kappa, cb, fg_f
     buf = np.empty((n, bh, w, 3), np.float32)
     val = np.zeros((n, bh, w), bool)
     for i in range(n):
-        s, d, _ = _frame_samples(get_frame, transforms, i, size, r0, r1, fg3, fg_full)
+        s, d = _frame_samples(_load_checked(get_frame, i, h, w), expand_transform(transforms[i]), size,
+                              r0, r1, fg3, fg_full)
         buf[i] = s
         val[i] = d[..., 0] > 0.5
         cb(2, i, f"Statistiques {i + 1}/{n}")
